@@ -44,11 +44,15 @@ def make_application(root, binary, scenario):
     shutil.copy2(binary, executable)
     resources = contents / "Resources"
     resources.mkdir()
-    shutil.copy2(Path(__file__).resolve().parents[1] / "assets/AppIcon.png",
-                 resources / "StatusIcon.png")
+    repo_root = Path(__file__).resolve().parents[1]
+    shutil.copy2(repo_root / "assets/AppIcon.png", resources / "StatusIcon.png")
+    for locale in ("en.lproj", "zh-Hans.lproj"):
+        shutil.copytree(repo_root / "Support/Localization" / locale, resources / locale)
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump(
             {
+                "CFBundleDevelopmentRegion": "en",
+                "CFBundleLocalizations": ["en", "zh-Hans"],
                 "CFBundleIdentifier": f"local.motionpaper.update-readiness.{uuid.uuid4().hex}",
                 "CFBundleExecutable": "Motionpaper",
                 "CFBundleName": "Motionpaper",
@@ -188,20 +192,21 @@ def verify_channel_menus(root, binary, fixture_directory):
         )
         with information.open("wb") as stream:
             plistlib.dump(metadata, stream)
-        output = root / f"menu-{channel}"
-        environment = dict(os.environ, DYLD_FRAMEWORK_PATH=str(fixture_directory),
-                           MOTIONPAPER_VERIFICATION_DIRECTORY=str(output))
-        environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_FAIL", None)
-        environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_FAIL_ONCE", None)
-        environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_DELAY_SECONDS", None)
-        run_result = subprocess.run([str(executable), "--verify-ui"], env=environment,
-                                    capture_output=True, text=True, timeout=20)
-        if run_result.returncode != 0:
-            raise RuntimeError(f"{channel} menu verification failed: {run_result.stderr}")
-        report = json.loads((output / "verification.json").read_text())
-        if (report.get("phase") != "terminated" or report.get("hasCheckedMenuItem")
-                or not report.get("applicationMenuVerified") or not report.get("updateMenuVerified")):
-            raise RuntimeError(f"Unexpected {channel} menu report: {report}")
+        for language in ("zh-Hans", "en"):
+            output = root / f"menu-{channel}-{language}"
+            environment = dict(os.environ, DYLD_FRAMEWORK_PATH=str(fixture_directory),
+                               MOTIONPAPER_VERIFICATION_DIRECTORY=str(output))
+            environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_FAIL", None)
+            environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_FAIL_ONCE", None)
+            environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_DELAY_SECONDS", None)
+            run_result = subprocess.run([str(executable), "-AppleLanguages", f"({language})", "--verify-ui"],
+                                        env=environment, capture_output=True, text=True, timeout=20)
+            if run_result.returncode != 0:
+                raise RuntimeError(f"{channel} ({language}) menu verification failed: {run_result.stderr}")
+            report = json.loads((output / "verification.json").read_text())
+            if (report.get("phase") != "terminated" or report.get("hasCheckedMenuItem")
+                    or not report.get("applicationMenuVerified") or not report.get("updateMenuVerified")):
+                raise RuntimeError(f"Unexpected {channel} ({language}) menu report: {report}")
 
 
 def main():

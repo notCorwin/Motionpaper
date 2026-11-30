@@ -1,3 +1,5 @@
+import Foundation
+
 /// A resource that keeps the native wallpaper playing until released.
 @MainActor
 public protocol PlaybackSession: AnyObject {
@@ -7,9 +9,19 @@ public protocol PlaybackSession: AnyObject {
 /// An acquisition failure that cannot be resolved by retrying.
 public protocol NonRetryablePlaybackError: Error {}
 
+enum PlaybackLocalization {
+    static func string(_ key: String, zhHans: String, en: String) -> String {
+        let sentinel = "\u{0000}\(key)\u{0000}"
+        let resolved = Bundle.main.localizedString(forKey: key, value: sentinel, table: nil)
+        if resolved != sentinel { return resolved }
+        let prefersChinese = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") ?? false
+        return prefersChinese ? zhHans : en
+    }
+}
+
 @MainActor
 public final class PlaybackController {
-    public enum State: Equatable {
+    public enum State: Equatable, Sendable {
         case disabled
         case starting
         case enabled
@@ -68,6 +80,20 @@ public final class PlaybackController {
         state = .disabled
     }
 
+    /// Re-acquires the active playback assertion (for example after system or display wake).
+    /// No-ops if playback is disabled, an acquisition is already in flight, or playback failed permanently.
+    public func refresh() {
+        guard isEnabled, request == nil else { return }
+        if case .failed = state { return }
+        let previousRetry = retry
+        let previousSession = session
+        retry = nil
+        session = nil
+        previousRetry?.cancel()
+        previousSession?.release()
+        startAcquisition()
+    }
+
     private func startAcquisition() {
         generation &+= 1
         let currentGeneration = generation
@@ -118,7 +144,12 @@ public final class PlaybackController {
             self.timeout = nil
             previousRequest?.cancel()
             guard self.generation == timeoutGeneration, self.isEnabled else { return }
-            self.scheduleRetry("开始播放超时。")
+            let message = PlaybackLocalization.string(
+                "playback.timeout",
+                zhHans: "开始播放超时。",
+                en: "Timed out starting wallpaper playback."
+            )
+            self.scheduleRetry(message)
         }
         // Keep recovery visible while the next acquisition is in flight.
         if case .retrying = state { return }

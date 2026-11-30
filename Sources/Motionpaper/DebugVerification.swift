@@ -12,12 +12,14 @@ extension AppDelegate {
 
     func verifyUpdateTermination() {
         func recordReady(menuOnlyVerified: Bool = false, updateTitle: String? = nil,
+                         updateIdentifier: String? = nil,
                          updateToolTip: String? = nil, visibleTitledWindows: Int? = nil) throws {
             var observations: [String: Any] = [
                 "phase": "readyToQuit", "pid": ProcessInfo.processInfo.processIdentifier,
                 "menuOnlyVerified": menuOnlyVerified,
             ]
             if let updateTitle { observations["updateMenuTitle"] = updateTitle }
+            if let updateIdentifier { observations["updateMenuIdentifier"] = updateIdentifier }
             if let updateToolTip { observations["updateMenuToolTip"] = updateToolTip }
             if let visibleTitledWindows { observations["visibleTitledWindows"] = visibleTitledWindows }
             let data = try JSONSerialization.data(withJSONObject: observations)
@@ -62,7 +64,8 @@ extension AppDelegate {
                         try verifyUpdateMenu()
                         let failure = UpdateController.State.checkFailed(message)
                         statusItem.update(failure)
-                        guard let updateItem = statusItem.menu.item(withTitle: "检查更新失败，重试"),
+                        guard let updateItem = statusItem.menuItem(StatusItemController.MenuItemID.update),
+                              updateItem.title == AppStrings.updateCheckFailedRetry,
                               updateItem.isEnabled, updateItem.toolTip == message else {
                             throw NSError(domain: "MotionpaperVerification", code: 11,
                                           userInfo: [NSLocalizedDescriptionKey: "The failed check did not appear as a retryable menu item"])
@@ -75,6 +78,7 @@ extension AppDelegate {
                                           userInfo: [NSLocalizedDescriptionKey: "Menu-only update verification opened a titled window"])
                         }
                         try recordReady(menuOnlyVerified: true, updateTitle: updateItem.title,
+                                        updateIdentifier: updateItem.identifier?.rawValue,
                                         updateToolTip: updateItem.toolTip,
                                         visibleTitledWindows: visibleTitledWindows)
                     } catch {
@@ -105,8 +109,8 @@ extension AppDelegate {
                 guard case let .retrying(message) = playback.state,
                       !message.isEmpty,
                       statusItem.symbolView.warningEnabled,
-                      statusItem.symbolView.toolTip == "Motionpaper\n正在恢复播放…\n\(message)",
-                      !statusItem.menu.items.contains(where: { $0.title == "重试播放" }) else {
+                      statusItem.symbolView.toolTip == "Motionpaper\n\(AppStrings.playbackRetrying)\n\(message)",
+                      statusItem.menuItem(StatusItemController.MenuItemID.copyDiagnostics)?.isHidden == false else {
                     throw NSError(domain: "MotionpaperVerification", code: 6,
                                   userInfo: [NSLocalizedDescriptionKey: "Playback failure did not schedule the first automatic retry"])
                 }
@@ -120,6 +124,7 @@ extension AppDelegate {
                       statusItem.symbolView.playbackEnabled,
                       !statusItem.symbolView.warningEnabled,
                       !statusItem.symbolView.warningAnimationEnabled,
+                      statusItem.menuItem(StatusItemController.MenuItemID.copyDiagnostics)?.isHidden == true,
                       statusItem.symbolView.toolTip == "Motionpaper" else {
                     throw NSError(domain: "MotionpaperVerification", code: 8,
                                   userInfo: [NSLocalizedDescriptionKey: "Playback did not recover automatically after retry"])
@@ -147,6 +152,7 @@ extension AppDelegate {
             observations["pid"] = ProcessInfo.processInfo.processIdentifier
             observations["state"] = String(describing: playback.state)
             observations["menuItems"] = statusItem.menu.items.filter { !$0.isHidden }.map(\.title)
+            observations["menuItemIdentifiers"] = statusItem.menu.items.filter { !$0.isHidden }.compactMap { $0.identifier?.rawValue }
             observations["hasCheckedMenuItem"] = statusItem.menu.items.contains { $0.state != .off }
             observations["iconEnabled"] = statusItem.symbolView.playbackEnabled
             observations["iconOpacity"] = statusItem.symbolView.alphaValue
@@ -188,31 +194,32 @@ extension AppDelegate {
             statusItem.updateLaunchAtLogin(SMAppService.mainApp.status)
             let visibleItems = statusItem.menu.items.filter { !$0.isHidden }
             let versionTitle = Bundle.main.object(forInfoDictionaryKey: "MotionpaperReleaseChannel") as? String == "stable"
-                ? "Motionpaper \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")"
-                : "Motionpaper Autobuild"
+                ? AppStrings.versionStable(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+                : AppStrings.versionAutobuild
             let loginStatus = SMAppService.mainApp.status
             let loginTitle: String
             switch loginStatus {
-            case .enabled: loginTitle = "随开机自动启动：是"
-            case .requiresApproval: loginTitle = "随开机自动启动：等待允许"
-            default: loginTitle = "随开机自动启动：否"
+            case .enabled: loginTitle = AppStrings.launchAtLoginEnabled
+            case .requiresApproval: loginTitle = AppStrings.launchAtLoginRequiresApproval
+            default: loginTitle = AppStrings.launchAtLoginDisabled
             }
-            var expectedMenuItems = [versionTitle, "", "检查更新", "打开 GitHub 仓库", "", loginTitle]
-            if loginStatus == .requiresApproval { expectedMenuItems.append("在系统设置中允许开机启动") }
-            expectedMenuItems.append(contentsOf: ["", "退出 Motionpaper"])
+            var expectedMenuItems = [versionTitle, "", AppStrings.checkForUpdates, AppStrings.openRepository, "", loginTitle]
+            if loginStatus == .requiresApproval { expectedMenuItems.append(AppStrings.loginApprovalOpenSettings) }
+            expectedMenuItems.append(contentsOf: ["", AppStrings.quitApp])
             let separatorOffsets = loginStatus == .requiresApproval ? [1, 4, 7] : [1, 4, 6]
             guard visibleItems.map(\.title) == expectedMenuItems,
                   visibleItems.enumerated().filter({ $0.element.isSeparatorItem }).map(\.offset) == separatorOffsets,
+                  visibleItems.first?.identifier == StatusItemController.MenuItemID.version,
                   visibleItems.first?.isEnabled == false,
                   visibleItems.first?.action == nil,
                   visibleItems.allSatisfy({ $0.state == .off }),
-                  !visibleItems.contains(where: { $0.title == "更新到正式版" }),
-                  !statusItem.menu.items.contains(where: { $0.title == "重试播放" }),
+                  statusItem.menuItem(StatusItemController.MenuItemID.stableRelease)?.isHidden == true,
+                  statusItem.menuItem(StatusItemController.MenuItemID.copyDiagnostics)?.isHidden == true,
                   statusItem.symbolView.playbackEnabled,
                   !statusItem.symbolView.warningEnabled,
                   !statusItem.symbolView.warningAnimationEnabled,
                   titles.contains(StatusItemController.identifier),
-                  let quit = visibleItems.last else {
+                  let quit = statusItem.menuItem(StatusItemController.MenuItemID.quit) else {
                 throw NSError(domain: "MotionpaperVerification", code: 2, userInfo: [NSLocalizedDescriptionKey: "Expected automatic playback, login/repository/update/quit actions, and stable CGWindow identity"])
             }
             try verifyApplicationMenu()
@@ -241,7 +248,7 @@ extension AppDelegate {
                 try snapshot("enabled-" + name)
             }
             statusItem.symbolView.appearance = nil
-            statusItem.update(.failed("警告图标效果验证"))
+            statusItem.update(.failed("Warning symbol verification"))
             var warningSamples: [[String: Any]] = []
             for _ in 0..<12 {
                 try await Task.sleep(for: .milliseconds(200))
@@ -274,10 +281,13 @@ extension AppDelegate {
     private func verifyApplicationMenu() throws {
         let originalOpen = statusItem.onOpenRepository
         let originalMenuWillOpen = statusItem.onMenuWillOpen
+        let originalCopyDiagnostics = statusItem.onCopyDiagnostics
         defer {
             statusItem.onOpenRepository = originalOpen
             statusItem.onMenuWillOpen = originalMenuWillOpen
+            statusItem.onCopyDiagnostics = originalCopyDiagnostics
             statusItem.updateRepositoryError(nil)
+            statusItem.updateLowPowerMode(false)
             statusItem.update(playback.state)
             statusItem.updateLaunchAtLogin(SMAppService.mainApp.status)
         }
@@ -298,35 +308,37 @@ extension AppDelegate {
         }
         var menuOpenings = 0
         statusItem.onMenuWillOpen = { menuOpenings += 1 }
-        let login = statusItem.menu.items.first { $0.title.hasPrefix("随开机自动启动：") }
-        try require(login?.action != nil && login?.target === statusItem)
-        guard let approvalItem = statusItem.menu.item(withTitle: "在系统设置中允许开机启动") else {
+        guard let login = statusItem.menuItem(StatusItemController.MenuItemID.launchAtLogin),
+              let approvalItem = statusItem.menuItem(StatusItemController.MenuItemID.loginApproval),
+              let repositoryItem = statusItem.menuItem(StatusItemController.MenuItemID.repository),
+              let statusRow = statusItem.menuItem(StatusItemController.MenuItemID.playbackStatus),
+              let diagnosticsItem = statusItem.menuItem(StatusItemController.MenuItemID.copyDiagnostics) else {
             try require(false)
             return
         }
-        let approvalTip = "请在系统设置的「通用 → 登录项与扩展」中允许 Motionpaper；再次点击可取消。"
+        try require(login.action != nil && login.target === statusItem)
         let statuses: [(SMAppService.Status, String, String?, Bool)] = [
-            (.notRegistered, "随开机自动启动：否", nil, false),
-            (.notFound, "随开机自动启动：否", nil, false),
-            (.enabled, "随开机自动启动：是", nil, false),
-            (.requiresApproval, "随开机自动启动：等待允许", approvalTip, true),
+            (.notRegistered, AppStrings.launchAtLoginDisabled, nil, false),
+            (.notFound, AppStrings.launchAtLoginDisabled, nil, false),
+            (.enabled, AppStrings.launchAtLoginEnabled, nil, false),
+            (.requiresApproval, AppStrings.launchAtLoginRequiresApproval, AppStrings.loginApprovalTooltip, true),
         ]
         for (status, title, toolTip, showsApproval) in statuses {
             statusItem.updateLaunchAtLogin(status)
-            try require(login?.title == title && login?.state == .off && login?.isEnabled == true
-                        && login?.toolTip == toolTip
-                        && approvalItem.title == "在系统设置中允许开机启动"
+            try require(login.title == title && login.state == .off && login.isEnabled == true
+                        && login.toolTip == toolTip
+                        && approvalItem.title == AppStrings.loginApprovalOpenSettings
                         && approvalItem.isHidden == !showsApproval)
         }
         statusItem.menuWillOpen(statusItem.menu)
         let actualLoginStatus = SMAppService.mainApp.status
         let actualLoginTitle: String
         switch actualLoginStatus {
-        case .enabled: actualLoginTitle = "随开机自动启动：是"
-        case .requiresApproval: actualLoginTitle = "随开机自动启动：等待允许"
-        default: actualLoginTitle = "随开机自动启动：否"
+        case .enabled: actualLoginTitle = AppStrings.launchAtLoginEnabled
+        case .requiresApproval: actualLoginTitle = AppStrings.launchAtLoginRequiresApproval
+        default: actualLoginTitle = AppStrings.launchAtLoginDisabled
         }
-        try require(login?.title == actualLoginTitle && login?.state == .off
+        try require(login.title == actualLoginTitle && login.state == .off
                     && approvalItem.isHidden == (actualLoginStatus != .requiresApproval))
         menuOpenings = 0
         statusItem.menuWillOpen(statusItem.menu)
@@ -334,40 +346,35 @@ extension AppDelegate {
 
         var opens = 0
         statusItem.onOpenRepository = { opens += 1 }
-        statusItem.menu.performActionForItem(at: statusItem.menu.indexOfItem(withTitle: "打开 GitHub 仓库"))
+        statusItem.menu.performActionForItem(at: statusItem.menu.index(of: repositoryItem))
         try require(opens == 1)
         let repositoryError = "The repository could not be opened"
         statusItem.updateRepositoryError(repositoryError)
-        guard let retryRepository = statusItem.menu.item(withTitle: "无法打开仓库，重试") else {
-            try require(false)
-            return
-        }
-        try require(retryRepository.isEnabled && retryRepository.toolTip == repositoryError)
-        statusItem.menu.performActionForItem(at: statusItem.menu.index(of: retryRepository))
+        try require(repositoryItem.title == AppStrings.openRepositoryFailedRetry
+                    && repositoryItem.isEnabled && repositoryItem.toolTip == repositoryError)
+        statusItem.menu.performActionForItem(at: statusItem.menu.index(of: repositoryItem))
         try require(opens == 2)
         statusItem.updateRepositoryError(nil)
-        try require(retryRepository.title == "打开 GitHub 仓库" && retryRepository.toolTip == nil)
+        try require(repositoryItem.title == AppStrings.openRepository && repositoryItem.toolTip == nil)
+
+        var diagnosticsCopied = 0
+        statusItem.onCopyDiagnostics = { diagnosticsCopied += 1 }
 
         let diagnostic = "Native playback acquisition failed"
         let fatalDiagnostic = "Native wallpaper playback is unsupported"
-        let longDiagnostic = String(repeating: "墙纸服务暂时没有响应。", count: 8)
+        let longDiagnostic = String(repeating: "Wallpaper service did not respond.", count: 8)
         func requirePlaybackState(_ state: PlaybackController.State, title: String?,
                                   failure: String? = nil,
-                                  playback: Bool = false, warning: Bool = false) throws {
+                                  playback: Bool = false, warning: Bool = false,
+                                  showsDiagnostics: Bool = false) throws {
             statusItem.update(state)
-            guard statusItem.menu.items.count >= 3 else {
-                throw NSError(domain: "MotionpaperVerification", code: 17,
-                              userInfo: [NSLocalizedDescriptionKey: "Playback menu rows are missing"])
-            }
-            let statusRow = statusItem.menu.items[1]
             let visibleItems = statusItem.menu.items.filter { !$0.isHidden }
             let toolTip = (["Motionpaper"] + (title.map { [$0] } ?? []) + (failure.map { [$0] } ?? [])).joined(separator: "\n")
             guard visibleItems.count > 2,
                   statusRow.isHidden == (title == nil),
-                  (title == nil ? visibleItems[1].isSeparatorItem : visibleItems[1] === statusRow && visibleItems[2].isSeparatorItem),
+                  diagnosticsItem.isHidden == !showsDiagnostics,
                   !statusRow.isEnabled, statusRow.action == nil,
                   statusRow.state == .off, statusRow.title == (title ?? ""), statusRow.toolTip == toolTip,
-                  !statusItem.menu.items.contains(where: { $0.title == "重试播放" }),
                   statusItem.symbolView.toolTip == toolTip,
                   statusItem.symbolView.superview?.toolTip == toolTip,
                   !statusItem.symbolView.subviews.isEmpty,
@@ -378,20 +385,29 @@ extension AppDelegate {
             try requirePlaybackIndicator(playback: playback, warning: warning)
         }
         let normalStates: [(PlaybackController.State, String?, Bool)] = [
-            (.starting, "正在准备播放…", false),
+            (.starting, AppStrings.playbackStarting, false),
             (.enabled, nil, true),
-            (.disabled, "播放已停止", false),
+            (.disabled, AppStrings.playbackStopped, false),
         ]
         for (state, title, playback) in normalStates {
             try requirePlaybackState(.retrying(diagnostic),
-                                     title: "正在恢复播放…", failure: diagnostic, warning: true)
+                                     title: AppStrings.playbackRetrying, failure: diagnostic,
+                                     warning: true, showsDiagnostics: true)
             try requirePlaybackState(state, title: title, playback: playback)
-            try requirePlaybackState(.failed(longDiagnostic), title: "无法播放", failure: longDiagnostic, warning: true)
+            try requirePlaybackState(.failed(longDiagnostic), title: AppStrings.playbackFailed,
+                                     failure: longDiagnostic, warning: true, showsDiagnostics: true)
             try requirePlaybackState(state, title: title, playback: playback)
         }
-        try requirePlaybackState(.retrying(longDiagnostic), title: "正在恢复播放…", failure: longDiagnostic, warning: true)
-        try requirePlaybackState(.failed(fatalDiagnostic), title: "无法播放", failure: fatalDiagnostic,
-                                 warning: true)
+        statusItem.updateLowPowerMode(true)
+        try requirePlaybackState(.disabled, title: AppStrings.playbackLowPowerPaused, playback: false)
+        statusItem.updateLowPowerMode(false)
+
+        try requirePlaybackState(.retrying(longDiagnostic), title: AppStrings.playbackRetrying,
+                                 failure: longDiagnostic, warning: true, showsDiagnostics: true)
+        try requirePlaybackState(.failed(fatalDiagnostic), title: AppStrings.playbackFailed,
+                                 failure: fatalDiagnostic, warning: true, showsDiagnostics: true)
+        statusItem.menu.performActionForItem(at: statusItem.menu.index(of: diagnosticsItem))
+        try require(diagnosticsCopied == 1 && diagnosticsItem.title == AppStrings.diagnosticsCopied)
 
         guard let address = Bundle.main.object(forInfoDictionaryKey: "MotionpaperRepositoryURL") as? String,
               let url = URL(string: address) else {
@@ -431,36 +447,41 @@ extension AppDelegate {
                               userInfo: [NSLocalizedDescriptionKey: "Update menu states or actions are incorrect"])
             }
         }
-        func requireUpdateItem(_ title: String, enabled: Bool = true, toolTip: String? = nil) throws -> NSMenuItem {
-            let items = statusItem.menu.items.filter {
-                !$0.isHidden && $0.title != "更新到正式版"
-                    && ($0.title.contains("更新") || $0.title == "已是最新版本")
-            }
-            guard items.count == 1, let item = items.first,
-                  item.title == title, item.isEnabled == enabled, item.toolTip == toolTip else {
-                throw NSError(domain: "MotionpaperVerification", code: 3,
-                              userInfo: [NSLocalizedDescriptionKey: "Expected a single update menu item: \(title)"])
-            }
-            return item
+        guard let updateItem = statusItem.menuItem(StatusItemController.MenuItemID.update),
+              let stableItem = statusItem.menuItem(StatusItemController.MenuItemID.stableRelease),
+              let repositoryItem = statusItem.menuItem(StatusItemController.MenuItemID.repository),
+              let diagnosticsItem = statusItem.menuItem(StatusItemController.MenuItemID.copyDiagnostics) else {
+            try require(false)
+            return
         }
-        let checkItem = try requireUpdateItem("检查更新")
+        func requireUpdateItem(_ title: String, enabled: Bool = true, toolTip: String? = nil,
+                               showsDiagnostics: Bool = false) throws -> NSMenuItem {
+            guard !updateItem.isHidden,
+                  updateItem.title == title, updateItem.isEnabled == enabled, updateItem.toolTip == toolTip,
+                  diagnosticsItem.isHidden == !showsDiagnostics else {
+                throw NSError(domain: "MotionpaperVerification", code: 3,
+                              userInfo: [NSLocalizedDescriptionKey: "Expected update menu item: \(title)"])
+            }
+            return updateItem
+        }
+        let checkItem = try requireUpdateItem(AppStrings.checkForUpdates)
         statusItem.menu.performActionForItem(at: statusItem.menu.index(of: checkItem))
         try require(checks == 1)
         statusItem.update(UpdateController.State.checking)
-        _ = try requireUpdateItem("正在检查更新…", enabled: false)
+        _ = try requireUpdateItem(AppStrings.checkingForUpdates, enabled: false)
 
         statusItem.update(UpdateController.State.upToDate)
-        _ = try requireUpdateItem("已是最新版本", enabled: false)
+        _ = try requireUpdateItem(AppStrings.upToDate, enabled: false)
 
         let checkError = "The release catalog could not be read"
         statusItem.update(UpdateController.State.checkFailed(checkError))
-        let failedCheckItem = try requireUpdateItem("检查更新失败，重试", toolTip: checkError)
+        let failedCheckItem = try requireUpdateItem(AppStrings.updateCheckFailedRetry, toolTip: checkError, showsDiagnostics: true)
         statusItem.menu.performActionForItem(at: statusItem.menu.index(of: failedCheckItem))
         try require(checks == 2)
 
         let previousInstallError = "The previous update target is unavailable"
         statusItem.update(UpdateController.State.installFailed(previousInstallError))
-        let failedInstallation = try requireUpdateItem("安装更新失败，重新检查", toolTip: previousInstallError)
+        let failedInstallation = try requireUpdateItem(AppStrings.updateInstallFailedRecheck, toolTip: previousInstallError, showsDiagnostics: true)
         statusItem.menu.performActionForItem(at: statusItem.menu.index(of: failedInstallation))
         try require(checks == 3)
 
@@ -469,26 +490,25 @@ extension AppDelegate {
             downloadURL: URL(string: "https://github.com/notCorwin/Motionpaper/releases/download/v1.0.0/Motionpaper-v1.0.0.dmg")!,
             sha256: String(repeating: "d", count: 64), size: 1, version: ReleaseVersion("1.0.0")!
         )
-        let stableTitle = "更新到正式版"
         let isStableChannel = Bundle.main.object(forInfoDictionaryKey: "MotionpaperReleaseChannel") as? String == "stable"
         statusItem.updateStableRelease(nil)
-        try require(statusItem.menu.item(withTitle: stableTitle)?.isHidden == true)
+        try require(stableItem.isHidden == true)
         statusItem.update(UpdateController.State.idle)
         statusItem.updateStableRelease(stableManifest)
         if isStableChannel {
-            try require(statusItem.menu.item(withTitle: stableTitle)?.isHidden == true)
+            try require(stableItem.isHidden == true)
         } else {
             let visibleItems = statusItem.menu.items.filter { !$0.isHidden }
-            guard let checkIndex = visibleItems.firstIndex(where: { $0.title == "检查更新" }),
-                  let stableIndex = visibleItems.firstIndex(where: { $0.title == stableTitle }),
-                  let repositoryIndex = visibleItems.firstIndex(where: { $0.title == "打开 GitHub 仓库" }),
-                  let stableItem = statusItem.menu.item(withTitle: stableTitle) else {
+            guard let checkIndex = visibleItems.firstIndex(where: { $0 === updateItem }),
+                  let stableIndex = visibleItems.firstIndex(where: { $0 === stableItem }),
+                  let repositoryIndex = visibleItems.firstIndex(where: { $0 === repositoryItem }) else {
                 try require(false)
                 return
             }
             try require(!stableItem.isHidden && stableItem.isEnabled
+                        && stableItem.title == AppStrings.switchToStable
                         && checkIndex < stableIndex && stableIndex < repositoryIndex)
-            statusItem.menu.performActionForItem(at: statusItem.menu.indexOfItem(withTitle: stableTitle))
+            statusItem.menu.performActionForItem(at: statusItem.menu.index(of: stableItem))
             try require(stableInstalls == 1)
             statusItem.update(UpdateController.State.checking)
             try require(stableItem.isEnabled == false)
@@ -501,8 +521,7 @@ extension AppDelegate {
                 sha256: stableManifest.sha256, size: stableManifest.size, version: ReleaseVersion(newerVersion)!
             )
             statusItem.updateStableRelease(newerStable)
-            try require(statusItem.menu.item(withTitle: stableTitle) === stableItem && !stableItem.isHidden)
-            try require(!statusItem.menu.items.contains(where: { !$0.isHidden && $0.title.hasPrefix(stableTitle + " ") }))
+            try require(stableItem.title == AppStrings.switchToStable && !stableItem.isHidden)
             statusItem.updateStableRelease(stableManifest)
         }
 
@@ -513,65 +532,60 @@ extension AppDelegate {
             sha256: String(repeating: "b", count: 64), size: 1
         )
         statusItem.update(UpdateController.State.available(manifest))
-        let installTitle = "更新并重新启动（aaaaaaaaaaaa）"
-        let availableItem = try requireUpdateItem(installTitle)
+        let availableItem = try requireUpdateItem(AppStrings.installAndRestart("aaaaaaaaaaaa"))
         statusItem.menu.performActionForItem(at: statusItem.menu.index(of: availableItem))
         try require(installs == 1 && checks == 3)
 
         let installError = "The downloaded update could not be installed"
         statusItem.update(UpdateController.State.installFailed(installError))
-        let retryTitle = "安装更新失败，重新检查"
-        let retryItem = try requireUpdateItem(retryTitle, toolTip: installError)
+        let retryItem = try requireUpdateItem(AppStrings.updateInstallFailedRecheck, toolTip: installError, showsDiagnostics: true)
         statusItem.menu.performActionForItem(at: statusItem.menu.index(of: retryItem))
         try require(installs == 1 && checks == 4)
 
         statusItem.update(UpdateController.State.downloading(stableManifest))
         statusItem.update(UpdateController.State.installFailed(installError))
-        let failedStableItem = try requireUpdateItem(retryTitle, toolTip: installError)
+        let failedStableItem = try requireUpdateItem(AppStrings.updateInstallFailedRecheck, toolTip: installError, showsDiagnostics: true)
         statusItem.menu.performActionForItem(at: statusItem.menu.index(of: failedStableItem))
         try require(installs == 1 && checks == 5)
         if !isStableChannel {
-            guard let stableItem = statusItem.menu.item(withTitle: stableTitle) else {
-                try require(false)
-                return
-            }
             try require(!stableItem.isHidden && stableItem.isEnabled)
             statusItem.menu.performActionForItem(at: statusItem.menu.index(of: stableItem))
             try require(stableInstalls == 2 && installs == 1 && checks == 5)
         }
 
         statusItem.update(UpdateController.State.available(stableManifest))
-        let versionedInstallTitle = "更新并重新启动（1.0.0）"
-        let versionedItem = try requireUpdateItem(versionedInstallTitle)
+        let versionedItem = try requireUpdateItem(AppStrings.installAndRestart("1.0.0"))
         statusItem.menu.performActionForItem(at: statusItem.menu.index(of: versionedItem))
         try require(installs == 2 && checks == 5)
 
         statusItem.update(UpdateController.State.downloading(manifest))
-        _ = try requireUpdateItem("正在下载更新…", enabled: false)
+        _ = try requireUpdateItem(AppStrings.downloadingUpdate, enabled: false)
+        statusItem.update(UpdateController.State.downloading(manifest, progress: UpdateDownloadProgress(completedBytes: 42, totalBytes: 100)))
+        _ = try requireUpdateItem(AppStrings.downloadingUpdateProgress(42), enabled: false)
         if !isStableChannel {
-            try require(statusItem.menu.item(withTitle: stableTitle)?.isEnabled == false)
+            try require(stableItem.isEnabled == false)
         }
         statusItem.update(UpdateController.State.available(manifest))
         if !isStableChannel {
-            try require(statusItem.menu.item(withTitle: stableTitle)?.isEnabled == true)
+            try require(stableItem.isEnabled == true)
         }
         statusItem.update(UpdateController.State.installing)
-        _ = try requireUpdateItem("正在安装更新…", enabled: false)
+        _ = try requireUpdateItem(AppStrings.installingUpdate, enabled: false)
         if !isStableChannel {
-            try require(statusItem.menu.item(withTitle: stableTitle)?.isEnabled == false)
+            try require(stableItem.isEnabled == false)
         }
 
-        let checkStates: [(UpdateController.State, String, Bool, String?)] = [
-            (.idle, "检查更新", true, nil),
-            (.checking, "正在检查更新…", false, nil),
-            (.upToDate, "已是最新版本", false, nil),
-            (.checkFailed(checkError), "检查更新失败，重试", true, checkError),
-            (.installFailed(previousInstallError), "安装更新失败，重新检查", true, previousInstallError),
+        let checkStates: [(UpdateController.State, String, Bool, String?, Bool)] = [
+            (.idle, AppStrings.checkForUpdates, true, nil, false),
+            (.checking, AppStrings.checkingForUpdates, false, nil, false),
+            (.upToDate, AppStrings.upToDate, false, nil, false),
+            (.checkFailed(checkError), AppStrings.updateCheckFailedRetry, true, checkError, true),
+            (.installFailed(previousInstallError), AppStrings.updateInstallFailedRecheck, true, previousInstallError, true),
         ]
-        for (state, title, enabled, toolTip) in checkStates {
+        for (state, title, enabled, toolTip, showsDiagnostics) in checkStates {
             statusItem.update(UpdateController.State.installFailed(installError))
             statusItem.update(state)
-            let item = try requireUpdateItem(title, enabled: enabled, toolTip: toolTip)
+            let item = try requireUpdateItem(title, enabled: enabled, toolTip: toolTip, showsDiagnostics: showsDiagnostics)
             if enabled {
                 let previousChecks = checks
                 statusItem.menu.performActionForItem(at: statusItem.menu.index(of: item))

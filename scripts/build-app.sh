@@ -61,6 +61,20 @@ if [ "$motionpaper_channel" = stable ]; then
 else
     motionpaper_update_url="https://github.com/$motionpaper_repository/releases/download/Autobuild/update.json"
 fi
+motionpaper_update_public_key=${MOTIONPAPER_UPDATE_PUBLIC_KEY:-}
+if [ -n "$motionpaper_update_public_key" ]; then
+    python3 - "$motionpaper_update_public_key" <<'PY'
+import base64
+import sys
+
+try:
+    raw = base64.b64decode(sys.argv[1].strip(), validate=True)
+except ValueError:
+    raise SystemExit("error: MOTIONPAPER_UPDATE_PUBLIC_KEY must be valid base64")
+if len(raw) != 32:
+    raise SystemExit("error: MOTIONPAPER_UPDATE_PUBLIC_KEY must decode to 32 bytes")
+PY
+fi
 swift build -c "$motionpaper_configuration" --arch arm64
 motionpaper_arm64_bin=$(swift build -c "$motionpaper_configuration" --arch arm64 --show-bin-path)
 swift build -c "$motionpaper_configuration" --arch x86_64
@@ -80,7 +94,10 @@ cp Support/Info.plist "$motionpaper_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :MotionpaperReleaseChannel $motionpaper_channel" "$motionpaper_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :MotionpaperCommit $motionpaper_commit" "$motionpaper_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :MotionpaperUpdateURL $motionpaper_update_url" "$motionpaper_app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :MotionpaperUpdatePublicKey $motionpaper_update_public_key" "$motionpaper_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :MotionpaperRepositoryURL $motionpaper_repository_url" "$motionpaper_app/Contents/Info.plist"
+rm -rf "$motionpaper_app/Contents/Resources/en.lproj" "$motionpaper_app/Contents/Resources/zh-Hans.lproj"
+cp -R Support/Localization/en.lproj Support/Localization/zh-Hans.lproj "$motionpaper_app/Contents/Resources/"
 if [ ! -f .build/icon-tools/GenerateIcon ] || [ Tools/GenerateIcon.swift -nt .build/icon-tools/GenerateIcon ]; then
     xcrun swiftc -swift-version 6 Tools/GenerateIcon.swift -o .build/icon-tools/GenerateIcon
 fi

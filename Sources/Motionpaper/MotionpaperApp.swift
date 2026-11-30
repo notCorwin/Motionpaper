@@ -16,10 +16,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
         return PlaybackController { try await NativeWallpaperSession.acquire() }
     }()
+    lazy var playbackPolicy = PlaybackPolicyController(playback: playback)
     let statusItem = StatusItemController()
     let updates = UpdateController()
     private let logger = Logger(subsystem: "local.motionpaper.app", category: "playback")
     private var termination: Task<Void, Never>?
+    private var powerObserver: (any NSObjectProtocol)?
+    private var workspaceObservers: [any NSObjectProtocol] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
@@ -32,16 +35,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.onInstallUpdate = { [weak self] in self?.updates.installAvailableUpdate() }
         statusItem.onInstallStableRelease = { [weak self] in self?.updates.installStableRelease() }
         statusItem.onOpenRepository = { [weak self] in self?.openRepository() }
+        statusItem.onCopyDiagnostics = { [weak self] in self?.copyDiagnostics() }
         statusItem.onMenuWillOpen = { [weak self] in self?.updates.menuWillOpen() }
         updates.onStateChange = { [weak self] state in self?.statusItem.update(state) }
         updates.onStableReleaseChange = { [weak self] manifest in self?.statusItem.updateStableRelease(manifest) }
+        playbackPolicy.onLowPowerModeChange = { [weak self] enabled in
+            guard let self else { return }
+            self.statusItem.updateLowPowerMode(enabled)
+            self.logger.info("Low Power Mode: \(enabled, privacy: .public)")
+        }
         playback.onStateChange = { [weak self] state in
             guard let self else { return }
             self.statusItem.update(state)
             self.logger.info("Playback state: \(String(describing: state), privacy: .public)")
             if state == .enabled { self.confirmUpdateLaunch() }
         }
-        playback.setEnabled(true)
+
+        #if DEBUG
+        if CommandLine.arguments.contains("--preview-warning")
+            || CommandLine.arguments.contains("--verify-update-launch")
+            || CommandLine.arguments.contains("--verify-ui") {
+            playbackPolicy.start(isLowPowerMode: false)
+        } else {
+            installSystemObservers()
+            playbackPolicy.start(isLowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled)
+        }
+        #else
+        installSystemObservers()
+        playbackPolicy.start(isLowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled)
+        #endif
+
         #if DEBUG
         if CommandLine.arguments.contains("--preview-warning") { return }
         if CommandLine.arguments.contains("--verify-update-launch") {
@@ -54,6 +77,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         #endif
         updates.start()
+    }
+
+    private func installSystemObservers() {
+        powerObserver = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.playbackPolicy.updateLowPowerMode(ProcessInfo.processInfo.isLowPowerModeEnabled)
+            }
+        }
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            let token = workspaceCenter.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.logger.info("Refreshing wallpaper assertion after wake")
+                    self?.playbackPolicy.handleSystemWake()
+                }
+            }
+            workspaceObservers.append(token)
+        }
+    }
+
+    private func removeSystemObservers() {
+        if let powerObserver {
+            NotificationCenter.default.removeObserver(powerObserver)
+            self.powerObserver = nil
+        }
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for token in workspaceObservers {
+            workspaceCenter.removeObserver(token)
+        }
+        workspaceObservers.removeAll()
     }
 
     private func confirmUpdateLaunch() {
@@ -72,7 +129,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             statusItem.updateRepositoryError(nil)
             return
         }
-        statusItem.updateRepositoryError("请检查默认浏览器，或使用 GitHub Release 提供的应用。")
+        statusItem.updateRepositoryError(AppStrings.repositoryError)
+    }
+
+    private func copyDiagnostics() {
+        let report = DiagnosticsReport.current(
+            isLowPowerMode: playbackPolicy.isLowPowerMode,
+            playbackState: playback.state,
+            updateState: updates.state
+        )
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(report.formattedText, forType: .string)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -86,7 +153,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        playback.setEnabled(false)
+        removeSystemObservers()
+        playbackPolicy.stop()
         #if DEBUG
         if CommandLine.arguments.contains("--verify-ui") || CommandLine.arguments.contains("--verify-update-termination")
             || CommandLine.arguments.contains("--verify-update-launch") {

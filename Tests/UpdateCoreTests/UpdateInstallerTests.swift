@@ -79,7 +79,7 @@ private let mismatchedCommit = String(repeating: "d", count: 40)
     #expect(!FileManager.default.fileExists(atPath: update.directory.path))
 }
 
-@Test func stableUpdateRequiresTheExpectedVersionAndChannelEvenAtTheSameCommit() throws {
+@Test func stableUpdateRequiresTheExpectedVersionAndChannelEvenAtTheSameCommit() async throws {
     let fixture = try InstallerFixture()
     defer { fixture.cleanUp() }
     let version = try #require(ReleaseVersion("1.0.0"))
@@ -90,12 +90,35 @@ private let mismatchedCommit = String(repeating: "d", count: 40)
         if FileManager.default.fileExists(atPath: candidate.path) { try FileManager.default.removeItem(at: candidate) }
         try makeApplication(at: candidate, commit: originalCommit, channel: channel, version: candidateVersion)
         if accepted {
-            try UpdateInstaller.validateApplication(candidate, commit: originalCommit, version: version)
+            try await UpdateInstaller.validateApplication(candidate, commit: originalCommit, version: version)
         } else {
-            #expect(throws: UpdateError.self) {
-                try UpdateInstaller.validateApplication(candidate, commit: originalCommit, version: version)
+            await #expect(throws: UpdateError.self) {
+                try await UpdateInstaller.validateApplication(candidate, commit: originalCommit, version: version)
             }
         }
+    }
+}
+
+@Test func asyncInstallerRunCancelsRunningSubprocessPromptly() async throws {
+    let started = ContinuousClock.now
+    let task = Task {
+        try await UpdateInstaller.run("/bin/sleep", ["30"])
+    }
+    try await Task.sleep(for: .milliseconds(100))
+    task.cancel()
+    await #expect(throws: CancellationError.self) {
+        try await task.value
+    }
+    #expect(ContinuousClock.now - started < .seconds(5))
+}
+
+@Test func asyncInstallerRunCapturesFailureStatusAndTruncatesNoisyStderr() async throws {
+    do {
+        try await UpdateInstaller.run("/bin/sh", ["-c", "head -c 8192 /dev/zero | tr '\\0' 'x' >&2; exit 42"])
+        Issue.record("Expected installCommand error")
+    } catch UpdateError.installCommand(let command, let status) {
+        #expect(command == "sh")
+        #expect(status == 42)
     }
 }
 

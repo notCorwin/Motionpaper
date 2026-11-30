@@ -7,23 +7,45 @@ import UpdateCore
 @MainActor
 final class StatusItemController: NSObject, NSMenuDelegate {
     static let identifier = "Motionpaper.StatusItem"
+
+    enum MenuItemID {
+        static let version = NSUserInterfaceItemIdentifier("motionpaper.menu.version")
+        static let playbackStatus = NSUserInterfaceItemIdentifier("motionpaper.menu.playbackStatus")
+        static let copyDiagnostics = NSUserInterfaceItemIdentifier("motionpaper.menu.copyDiagnostics")
+        static let update = NSUserInterfaceItemIdentifier("motionpaper.menu.update")
+        static let stableRelease = NSUserInterfaceItemIdentifier("motionpaper.menu.stableRelease")
+        static let repository = NSUserInterfaceItemIdentifier("motionpaper.menu.repository")
+        static let launchAtLogin = NSUserInterfaceItemIdentifier("motionpaper.menu.launchAtLogin")
+        static let loginApproval = NSUserInterfaceItemIdentifier("motionpaper.menu.loginApproval")
+        static let quit = NSUserInterfaceItemIdentifier("motionpaper.menu.quit")
+    }
+
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     let symbolView = StatusSymbolView()
     let menu = NSMenu()
+    private let versionItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let playbackStatusItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let launchAtLoginItem = NSMenuItem(title: "随开机自动启动：否", action: nil, keyEquivalent: "")
-    private let loginApprovalItem = NSMenuItem(title: "在系统设置中允许开机启动", action: nil, keyEquivalent: "")
+    private let copyDiagnosticsItem = NSMenuItem(title: AppStrings.copyDiagnostics, action: nil, keyEquivalent: "")
+    private let launchAtLoginItem = NSMenuItem(title: AppStrings.launchAtLoginDisabled, action: nil, keyEquivalent: "")
+    private let loginApprovalItem = NSMenuItem(title: AppStrings.loginApprovalOpenSettings, action: nil, keyEquivalent: "")
     private let launchAtLogin = LaunchAtLoginController()
     private var isUpdatingLaunchAtLogin = false
-    private let updateItem = NSMenuItem(title: "检查更新", action: nil, keyEquivalent: "")
-    private let stableReleaseItem = NSMenuItem(title: "更新到正式版", action: nil, keyEquivalent: "")
-    private let repositoryItem = NSMenuItem(title: "打开 GitHub 仓库", action: nil, keyEquivalent: "")
+    private let updateItem = NSMenuItem(title: AppStrings.checkForUpdates, action: nil, keyEquivalent: "")
+    private let stableReleaseItem = NSMenuItem(title: AppStrings.switchToStable, action: nil, keyEquivalent: "")
+    private let repositoryItem = NSMenuItem(title: AppStrings.openRepository, action: nil, keyEquivalent: "")
+    private let quitItem = NSMenuItem(title: AppStrings.quitApp, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     private let isAutobuild = Bundle.main.object(forInfoDictionaryKey: "MotionpaperReleaseChannel") as? String != "stable"
     private var isUpdating = false
+    private var isLowPowerMode = false
+    private var playbackState: PlaybackController.State = .disabled
+    private var hasPlaybackFailure = false
+    private var hasUpdateFailure = false
+
     var onCheckForUpdates: (@MainActor () -> Void)?
     var onInstallUpdate: (@MainActor () -> Void)?
     var onInstallStableRelease: (@MainActor () -> Void)?
     var onOpenRepository: (@MainActor () -> Void)?
+    var onCopyDiagnostics: (@MainActor () -> Void)?
     var onMenuWillOpen: (@MainActor () -> Void)?
 
     override init() {
@@ -46,6 +68,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         playbackStatusItem.isEnabled = false
         menu.autoenablesItems = false
         menu.delegate = self
+
         let bundle = Bundle.main
         let title: String
         if bundle.object(forInfoDictionaryKey: "MotionpaperReleaseChannel") as? String == "stable" {
@@ -53,43 +76,71 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                   !version.isEmpty else {
                 preconditionFailure("A stable Motionpaper build must declare its version")
             }
-            title = "Motionpaper \(version)"
+            title = AppStrings.versionStable(version)
         } else {
-            title = "Motionpaper Autobuild"
+            title = AppStrings.versionAutobuild
         }
-        let versionItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        versionItem.title = title
+        versionItem.identifier = MenuItemID.version
         versionItem.isEnabled = false
         if let commit = bundle.object(forInfoDictionaryKey: "MotionpaperCommit") as? String {
-            versionItem.toolTip = "当前提交：\(commit.prefix(12))"
+            versionItem.toolTip = AppStrings.commitTooltip(String(commit.prefix(12)))
         }
         menu.addItem(versionItem)
+
+        playbackStatusItem.identifier = MenuItemID.playbackStatus
         menu.addItem(playbackStatusItem)
+
+        copyDiagnosticsItem.identifier = MenuItemID.copyDiagnostics
+        copyDiagnosticsItem.target = self
+        copyDiagnosticsItem.action = #selector(copyDiagnostics)
+        copyDiagnosticsItem.isHidden = true
+        menu.addItem(copyDiagnosticsItem)
+
         menu.addItem(.separator())
+
+        updateItem.identifier = MenuItemID.update
         updateItem.target = self
         updateItem.action = #selector(checkForUpdates)
         menu.addItem(updateItem)
+
+        stableReleaseItem.identifier = MenuItemID.stableRelease
         stableReleaseItem.target = self
         stableReleaseItem.action = #selector(installStableRelease)
         stableReleaseItem.isHidden = true
         menu.addItem(stableReleaseItem)
+
+        repositoryItem.identifier = MenuItemID.repository
         repositoryItem.action = #selector(openRepository)
         repositoryItem.target = self
         menu.addItem(repositoryItem)
+
         menu.addItem(.separator())
+
+        launchAtLoginItem.identifier = MenuItemID.launchAtLogin
         launchAtLoginItem.target = self
         launchAtLoginItem.action = #selector(toggleLaunchAtLogin)
         menu.addItem(launchAtLoginItem)
+
+        loginApprovalItem.identifier = MenuItemID.loginApproval
         loginApprovalItem.target = self
         loginApprovalItem.action = #selector(openLoginSettings)
         loginApprovalItem.isHidden = true
         menu.addItem(loginApprovalItem)
+
         menu.addItem(.separator())
-        let quit = NSMenuItem(title: "退出 Motionpaper", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        quit.target = NSApp
-        menu.addItem(quit)
+
+        quitItem.identifier = MenuItemID.quit
+        quitItem.target = NSApp
+        menu.addItem(quitItem)
+
         statusItem.menu = menu
         update(.disabled)
         updateLaunchAtLogin(launchAtLogin.status)
+    }
+
+    func menuItem(_ id: NSUserInterfaceItemIdentifier) -> NSMenuItem? {
+        menu.items.first { $0.identifier == id }
     }
 
     @objc private func checkForUpdates() { onCheckForUpdates?() }
@@ -98,7 +149,13 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func openRepository() { onOpenRepository?() }
     @objc private func openLoginSettings() { SMAppService.openSystemSettingsLoginItems() }
 
+    @objc private func copyDiagnostics() {
+        onCopyDiagnostics?()
+        copyDiagnosticsItem.title = AppStrings.diagnosticsCopied
+    }
+
     func menuWillOpen(_ menu: NSMenu) {
+        copyDiagnosticsItem.title = AppStrings.copyDiagnostics
         onMenuWillOpen?()
         updateLaunchAtLogin(launchAtLogin.status)
     }
@@ -106,15 +163,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     func updateLaunchAtLogin(_ status: SMAppService.Status) {
         let failure = launchAtLogin.failureMessage
         if failure != nil {
-            launchAtLoginItem.title = "随开机自动启动：更改失败，重试"
+            launchAtLoginItem.title = AppStrings.launchAtLoginFailedRetry
         } else if status == .requiresApproval {
-            launchAtLoginItem.title = "随开机自动启动：等待允许"
+            launchAtLoginItem.title = AppStrings.launchAtLoginRequiresApproval
         } else {
-            launchAtLoginItem.title = status == .enabled ? "随开机自动启动：是" : "随开机自动启动：否"
+            launchAtLoginItem.title = status == .enabled ? AppStrings.launchAtLoginEnabled : AppStrings.launchAtLoginDisabled
         }
         launchAtLoginItem.state = .off
-        launchAtLoginItem.toolTip = failure ?? (status == .requiresApproval
-            ? "请在系统设置的「通用 → 登录项与扩展」中允许 Motionpaper；再次点击可取消。" : nil)
+        launchAtLoginItem.toolTip = failure ?? (status == .requiresApproval ? AppStrings.loginApprovalTooltip : nil)
         loginApprovalItem.isHidden = status != .requiresApproval
         // A fresh mainApp service can report .notFound until its first registration.
         launchAtLoginItem.isEnabled = !isUpdatingLaunchAtLogin
@@ -134,42 +190,56 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     func updateRepositoryError(_ message: String?) {
-        repositoryItem.title = message == nil ? "打开 GitHub 仓库" : "无法打开仓库，重试"
+        repositoryItem.title = message == nil ? AppStrings.openRepository : AppStrings.openRepositoryFailedRetry
         repositoryItem.toolTip = message
+    }
+
+    func updateLowPowerMode(_ enabled: Bool) {
+        guard isLowPowerMode != enabled else { return }
+        isLowPowerMode = enabled
+        update(playbackState)
     }
 
     func update(_ state: UpdateController.State) {
         isUpdating = state.isBusy
         stableReleaseItem.isEnabled = !isUpdating
         updateItem.isEnabled = true
-        updateItem.title = "检查更新"
+        updateItem.title = AppStrings.checkForUpdates
         updateItem.toolTip = nil
         updateItem.action = #selector(checkForUpdates)
         switch state {
         case .idle:
-            break
+            hasUpdateFailure = false
         case .checking:
-            updateItem.title = "正在检查更新…"
+            hasUpdateFailure = false
+            updateItem.title = AppStrings.checkingForUpdates
             updateItem.isEnabled = false
         case .upToDate:
-            updateItem.title = "已是最新版本"
+            hasUpdateFailure = false
+            updateItem.title = AppStrings.upToDate
             updateItem.isEnabled = false
         case .available(let manifest):
-            updateItem.title = "更新并重新启动（\(manifest.version?.description ?? manifest.shortCommit)）"
+            hasUpdateFailure = false
+            updateItem.title = AppStrings.installAndRestart(manifest.version?.description ?? manifest.shortCommit)
             updateItem.action = #selector(installUpdate)
-        case .downloading:
-            updateItem.title = "正在下载更新…"
+        case .downloading(_, let progress):
+            hasUpdateFailure = false
+            updateItem.title = progress.map { AppStrings.downloadingUpdateProgress($0.percentage) } ?? AppStrings.downloadingUpdate
             updateItem.isEnabled = false
         case .installing:
-            updateItem.title = "正在安装更新…"
+            hasUpdateFailure = false
+            updateItem.title = AppStrings.installingUpdate
             updateItem.isEnabled = false
         case .checkFailed(let message):
-            updateItem.title = "检查更新失败，重试"
+            hasUpdateFailure = true
+            updateItem.title = AppStrings.updateCheckFailedRetry
             updateItem.toolTip = message
         case .installFailed(let message):
-            updateItem.title = "安装更新失败，重新检查"
+            hasUpdateFailure = true
+            updateItem.title = AppStrings.updateInstallFailedRecheck
             updateItem.toolTip = message
         }
+        updateDiagnosticsVisibility()
     }
 
     func updateStableRelease(_ manifest: UpdateManifest?) {
@@ -182,25 +252,31 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     func update(_ state: PlaybackController.State) {
+        playbackState = state
         symbolView.update(state)
         let description: String?
         let failure: String?
         switch state {
         case .disabled:
-            description = "播放已停止"
+            description = isLowPowerMode ? AppStrings.playbackLowPowerPaused : AppStrings.playbackStopped
             failure = nil
+            hasPlaybackFailure = false
         case .starting:
-            description = "正在准备播放…"
+            description = AppStrings.playbackStarting
             failure = nil
+            hasPlaybackFailure = false
         case .enabled:
             description = nil
             failure = nil
+            hasPlaybackFailure = false
         case .failed(let message):
-            description = "无法播放"
+            description = AppStrings.playbackFailed
             failure = message
+            hasPlaybackFailure = true
         case .retrying(let message):
-            description = "正在恢复播放…"
+            description = AppStrings.playbackRetrying
             failure = message
+            hasPlaybackFailure = true
         }
         playbackStatusItem.title = description ?? ""
         playbackStatusItem.isHidden = description == nil
@@ -209,6 +285,15 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         statusItem.button?.toolTip = toolTip
         statusItem.button?.setAccessibilityLabel(toolTip)
         symbolView.updateToolTip(toolTip)
+        updateDiagnosticsVisibility()
+    }
+
+    private func updateDiagnosticsVisibility() {
+        let shouldShow = hasPlaybackFailure || hasUpdateFailure
+        copyDiagnosticsItem.isHidden = !shouldShow
+        if !shouldShow {
+            copyDiagnosticsItem.title = AppStrings.copyDiagnostics
+        }
     }
 }
 

@@ -20,11 +20,16 @@ def verify_termination(binary, root, quit_sender=None, menu_only=False):
     shutil.copy2(binary, executable)
     resources = contents / "Resources"
     resources.mkdir()
-    shutil.copy2(Path(__file__).resolve().parents[1] / "assets" / "AppIcon.png", resources / "StatusIcon.png")
+    repo_root = Path(__file__).resolve().parents[1]
+    shutil.copy2(repo_root / "assets" / "AppIcon.png", resources / "StatusIcon.png")
+    for locale in ("en.lproj", "zh-Hans.lproj"):
+        shutil.copytree(repo_root / "Support" / "Localization" / locale, resources / locale)
     bundle_identifier = f"local.motionpaper.termination-test.{uuid.uuid4().hex}"
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump(
             {
+                "CFBundleDevelopmentRegion": "en",
+                "CFBundleLocalizations": ["en", "zh-Hans"],
                 "CFBundleIdentifier": bundle_identifier,
                 "CFBundleExecutable": "Motionpaper",
                 "CFBundlePackageType": "APPL",
@@ -53,10 +58,13 @@ def verify_termination(binary, root, quit_sender=None, menu_only=False):
                     raise RuntimeError(f"App did not become ready for external termination: {stdout}\n{stderr}")
                 time.sleep(0.01)
             ready = json.loads(report.read_text())
+            valid_retry_titles = {"检查更新失败，重试", "Update Check Failed — Retry"}
             if menu_only:
                 if ready.get("menuOnlyVerified") is not True:
                     raise RuntimeError(f"The menu-only update behavior was not verified: {ready}")
-                if ready.get("updateMenuTitle") != "检查更新失败，重试" or not ready.get("updateMenuToolTip"):
+                if (ready.get("updateMenuIdentifier") != "motionpaper.menu.update"
+                        or ready.get("updateMenuTitle") not in valid_retry_titles
+                        or not ready.get("updateMenuToolTip")):
                     raise RuntimeError(f"The failed update check did not expose its menu retry state: {ready}")
                 if ready.get("visibleTitledWindows") != 0:
                     raise RuntimeError(f"Menu-only verification opened a titled window: {ready}")
@@ -74,7 +82,9 @@ def verify_termination(binary, root, quit_sender=None, menu_only=False):
         if menu_only:
             if result.get("menuOnlyVerified") is not True:
                 raise RuntimeError(f"The menu-only update behavior was not verified: {result}")
-            if (result.get("updateMenuTitle") != "检查更新失败，重试" or not result.get("updateMenuToolTip")
+            if (result.get("updateMenuIdentifier") != "motionpaper.menu.update"
+                    or result.get("updateMenuTitle") not in valid_retry_titles
+                    or not result.get("updateMenuToolTip")
                     or result.get("visibleTitledWindows") != 0):
                 raise RuntimeError(f"The menu-only failure state or window check was not preserved: {result}")
     finally:

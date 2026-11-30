@@ -1,0 +1,59 @@
+/* Motionpaper — English */
+
+"app.version.stable" = "Motionpaper %@";
+"app.version.autobuild" = "Motionpaper Autobuild";
+"app.version.commitTooltip" = "Current commit: %@";
+
+"playback.timeout" = "Timed out starting wallpaper playback.";
+"playback.status.stopped" = "Playback Stopped";
+"playback.status.lowPowerPaused" = "Paused for Low Power Mode";
+"playback.status.starting" = "Starting Playback…";
+"playback.status.failed" = "Unable to Play";
+"playback.status.retrying" = "Recovering Playback…";
+
+"wallpaper.error.missingFramework" = "Wallpaper framework is unavailable on this macOS version (%@).";
+"wallpaper.error.missingSymbols" = "Wallpaper playback interface is incompatible with this macOS version (%@); missing: %@.";
+
+"diagnostics.copy" = "Copy Diagnostics";
+"diagnostics.copied" = "Diagnostics Copied";
+
+"update.action.check" = "Check for Updates";
+"update.action.checking" = "Checking for Updates…";
+"update.action.upToDate" = "Up to Date";
+"update.action.installAndRestart" = "Update and Restart (%@)";
+"update.action.downloading" = "Downloading Update…";
+"update.action.downloadingProgress" = "Downloading Update (%d%%)…";
+"update.action.installing" = "Installing Update…";
+"update.action.checkFailedRetry" = "Update Check Failed — Retry";
+"update.action.installFailedRecheck" = "Update Failed — Check Again";
+"update.action.switchToStable" = "Update to Stable Release";
+"update.error.unconfigured" = "Please use an app built by the build script or GitHub Releases.";
+
+"update.error.invalidManifest" = "Update metadata is invalid. Please try again later.";
+"update.error.invalidSignature" = "Update metadata signature verification failed. Update aborted.";
+"update.error.notFound" = "No release is currently available. Please try again later.";
+"update.error.httpStatus" = "Update server returned an error (HTTP %d). Please try again later.";
+"update.error.checksumMismatch" = "Disk image checksum verification failed. Please download again.";
+"update.error.installLocation" = "Motionpaper cannot auto-update from this location. Move it to a writable Applications folder and reopen.";
+"update.error.invalidApplication" = "The app in the image is invalid or does not match the expected update. The current app was not replaced.";
+"update.error.installCommand" = "Failed to prepare update (%@: %d). Please try again.";
+"update.error.installerUnavailable" = "Could not start the update installer. The current app was not replaced. Please try again.";
+"update.error.applicationStillRunning" = "Motionpaper did not quit in time. The update was cancelled. Please try again.";
+"update.error.installationChanged" = "The installed app changed during the update. The update was cancelled; please check again.";
+"update.error.rollbackFailed" = "Could not restore the previous version. The old app remains at %@; move it back manually.";
+"update.error.unsupportedVolume" = "This volume does not support atomic app replacement. Move Motionpaper to your local Applications folder and retry.";
+"update.error.launchFailed" = "The new version failed to finish launching. Attempted to restore and reopen the previous version.";
+"update.error.installationInProgress" = "Motionpaper is currently installing an update. Please reopen shortly.";
+
+"repository.open" = "Open GitHub Repository";
+"repository.openFailedRetry" = "Unable to Open Repository — Retry";
+"repository.error" = "Check your default browser or download Motionpaper from GitHub Releases.";
+
+"login.status.enabled" = "Launch at Login: On";
+"login.status.disabled" = "Launch at Login: Off";
+"login.status.requiresApproval" = "Launch at Login: Needs Approval";
+"login.status.failedRetry" = "Launch at Login: Failed — Retry";
+"login.approval.openSettings" = "Allow Launch at Login in System Settings";
+"login.approval.tooltip" = "Allow Motionpaper in System Settings → General → Login Items & Extensions; click again to cancel.";
+
+"app.quit" = "Quit Motionpaper";

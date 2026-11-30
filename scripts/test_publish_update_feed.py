@@ -1,5 +1,6 @@
 """Contract tests for channel-specific release assets, with an in-memory GitHub API."""
 
+import base64
 import copy
 import hashlib
 import importlib.util
@@ -447,6 +448,64 @@ class UpdateFeedTests(unittest.TestCase):
         self.github.upload_hook = lambda github, _, __: setattr(github, "default", "f" * 40)
         with self.assertRaisesRegex(feed.FeedError, "branch advanced"):
             self.publish()
+
+    def test_ed25519_matches_rfc8032_test_vectors(self):
+        # RFC 8032 Section 7.1 Test Vector 1 (empty message) & Test Vector 2 (1-byte 0x72)
+        vectors = [
+            (
+                bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"),
+                bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"),
+                b"",
+                bytes.fromhex(
+                    "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+                    "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+                ),
+            ),
+            (
+                bytes.fromhex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"),
+                bytes.fromhex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"),
+                bytes.fromhex("72"),
+                bytes.fromhex(
+                    "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
+                    "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+                ),
+            ),
+        ]
+        for seed, expected_pub, message, expected_sig in vectors:
+            pub = feed.ed25519_public_key(seed)
+            self.assertEqual(pub, expected_pub)
+            sig = feed.ed25519_sign(seed, message)
+            self.assertEqual(sig, expected_sig)
+            self.assertTrue(feed.ed25519_verify(pub, message, sig))
+            self.assertFalse(feed.ed25519_verify(pub, message + b"x", sig))
+
+    def test_signed_feed_publication_and_verification(self):
+        seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        signing_key = base64.b64encode(seed).decode("ascii")
+        public_key = feed.ed25519_public_key(seed)
+
+        result = self.publish(signing_key=signing_key)
+        document = result["feed"]
+        self.assertIn("signature", document)
+        self.assertEqual(json.loads(self.manifest()["content"]), document)
+        feed.validate_feed(document, REPOSITORY, public_key=public_key)
+
+        # Tampering fails verification.
+        tampered = copy.deepcopy(document)
+        tampered["autobuild"]["size"] += 1
+        with self.assertRaisesRegex(feed.FeedError, "signature verification failed"):
+            feed.validate_feed(tampered, REPOSITORY, public_key=public_key)
+
+        # Missing signature fails when a public key is required.
+        unsigned = {k: v for k, v in document.items() if k != "signature"}
+        with self.assertRaisesRegex(feed.FeedError, "missing a signature"):
+            feed.validate_feed(unsigned, REPOSITORY, public_key=public_key)
+
+        # Re-publishing with the same key reuses the signed manifest without re-uploading.
+        self.github.calls.clear()
+        again = self.publish(signing_key=signing_key)
+        self.assertFalse(again["changed"])
+        self.assertFalse(any(method == "UPLOAD" for method, _ in self.github.calls))
 
 
 if __name__ == "__main__":

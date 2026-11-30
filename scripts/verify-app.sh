@@ -51,6 +51,29 @@ fi
     echo "error: MotionpaperUpdateURL does not match the static update feed" >&2
     exit 1
 }
+motionpaper_update_public_key=$(/usr/libexec/PlistBuddy -c 'Print :MotionpaperUpdatePublicKey' "$motionpaper_info" 2>/dev/null || true)
+if [ -n "$motionpaper_update_public_key" ]; then
+    python3 - "$motionpaper_update_public_key" <<'PY'
+import base64
+import sys
+
+try:
+    raw = base64.b64decode(sys.argv[1].strip(), validate=True)
+except ValueError:
+    raise SystemExit("error: invalid MotionpaperUpdatePublicKey metadata")
+if len(raw) != 32:
+    raise SystemExit("error: MotionpaperUpdatePublicKey must decode to 32 bytes")
+PY
+fi
+
+for motionpaper_locale in en zh-Hans; do
+    motionpaper_strings="$motionpaper_app/Contents/Resources/$motionpaper_locale.lproj/Localizable.strings"
+    [ -f "$motionpaper_strings" ] || {
+        echo "error: missing localization file: $motionpaper_strings" >&2
+        exit 1
+    }
+    /usr/bin/plutil -lint -s "$motionpaper_strings"
+done
 
 for motionpaper_binary in "$motionpaper_executable" "$motionpaper_updater"; do
     [ -x "$motionpaper_binary" ] || {

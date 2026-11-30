@@ -268,3 +268,103 @@ func reentrantDisableAndEnableFromRetryCallbackCancelsTheOldRetry() async throws
     controller.setEnabled(false)
     #expect(session.releases == 1)
 }
+
+@Test @MainActor
+func refreshReacquiresActiveSessionAndIgnoresDisabledOrPermanentFailure() async throws {
+    let first = Session()
+    let second = Session()
+    var acquisitions = 0
+    let controller = PlaybackController {
+        acquisitions += 1
+        return acquisitions == 1 ? first : second
+    }
+
+    controller.refresh()
+    #expect(acquisitions == 0)
+
+    controller.setEnabled(true)
+    try await waitFor { controller.state == .enabled }
+    #expect(acquisitions == 1)
+    #expect(first.releases == 0)
+
+    controller.refresh()
+    try await waitFor { controller.state == .enabled && acquisitions == 2 }
+    #expect(first.releases == 1)
+    #expect(second.releases == 0)
+
+    controller.setEnabled(false)
+    #expect(second.releases == 1)
+
+    var permanentAttempts = 0
+    let failing = PlaybackController {
+        permanentAttempts += 1
+        throw PermanentFailure.unavailable
+    }
+    failing.setEnabled(true)
+    try await waitFor {
+        if case .failed = failing.state { return true }
+        return false
+    }
+    failing.refresh()
+    try await Task.sleep(for: .milliseconds(25))
+    #expect(permanentAttempts == 1)
+    failing.setEnabled(false)
+}
+
+@Test @MainActor
+func playbackPolicyPausesInLowPowerModeAndDebouncesWakeRefresh() async throws {
+    var sessions: [Session] = []
+    let controller = PlaybackController {
+        let session = Session()
+        sessions.append(session)
+        return session
+    }
+    var currentTime = ContinuousClock.now
+    var observedLowPower: [Bool] = []
+    let policy = PlaybackPolicyController(
+        playback: controller,
+        wakeDebounceInterval: .seconds(2),
+        now: { currentTime }
+    )
+    policy.onLowPowerModeChange = { observedLowPower.append($0) }
+
+    policy.start(isLowPowerMode: true)
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(controller.state == .disabled)
+    #expect(sessions.isEmpty)
+    #expect(observedLowPower == [true])
+
+    // Wake while in Low Power Mode must not resume playback.
+    policy.handleSystemWake()
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(sessions.isEmpty)
+
+    // Exiting Low Power Mode starts playback.
+    policy.updateLowPowerMode(false)
+    try await waitFor { controller.state == .enabled }
+    #expect(sessions.count == 1)
+    #expect(observedLowPower == [true, false])
+
+    // First wake refreshes; a rapid second wake within debounce window is coalesced.
+    policy.handleSystemWake()
+    try await waitFor { controller.state == .enabled && sessions.count == 2 }
+    #expect(sessions[0].releases == 1)
+
+    currentTime = currentTime.advanced(by: .seconds(1))
+    policy.handleSystemWake()
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(sessions.count == 2)
+
+    // After the debounce interval elapses, wake refreshes again.
+    currentTime = currentTime.advanced(by: .seconds(2))
+    policy.handleSystemWake()
+    try await waitFor { controller.state == .enabled && sessions.count == 3 }
+    #expect(sessions[1].releases == 1)
+
+    // Re-entering Low Power Mode pauses playback and releases the assertion.
+    policy.updateLowPowerMode(true)
+    #expect(controller.state == .disabled)
+    #expect(sessions[2].releases == 1)
+
+    policy.stop()
+}

@@ -11,16 +11,37 @@ private class NativeAssertionFactory {
     final class func takeIdleAssertion() async throws -> AnyObject
 }
 
+enum WallpaperLocalization {
+    static func string(_ key: String, zhHans: String, en: String) -> String {
+        let sentinel = "\u{0000}\(key)\u{0000}"
+        let resolved = Bundle.main.localizedString(forKey: key, value: sentinel, table: nil)
+        if resolved != sentinel { return resolved }
+        let prefersChinese = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") ?? false
+        return prefersChinese ? zhHans : en
+    }
+}
+
 enum NativeWallpaperError: NonRetryablePlaybackError, Equatable, CustomStringConvertible {
     case missingFramework
     case missingSymbols([String])
 
     var description: String {
+        let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
         switch self {
         case .missingFramework:
-            return "当前系统未提供可用的壁纸框架（\(ProcessInfo.processInfo.operatingSystemVersionString)）。"
+            let format = WallpaperLocalization.string(
+                "wallpaper.error.missingFramework",
+                zhHans: "当前系统未提供可用的壁纸框架（%@）。",
+                en: "Wallpaper framework is unavailable on this macOS version (%@)."
+            )
+            return String(format: format, osVersion)
         case .missingSymbols(let symbols):
-            return "当前系统的壁纸播放接口不兼容（\(ProcessInfo.processInfo.operatingSystemVersionString)），缺少：\(symbols.joined(separator: ", "))。"
+            let format = WallpaperLocalization.string(
+                "wallpaper.error.missingSymbols",
+                zhHans: "当前系统的壁纸播放接口不兼容（%@），缺少：%@。",
+                en: "Wallpaper playback interface is incompatible with this macOS version (%@); missing: %@."
+            )
+            return String(format: format, osVersion, symbols.joined(separator: ", "))
         }
     }
 }

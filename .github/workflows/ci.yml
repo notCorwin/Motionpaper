@@ -85,6 +85,14 @@ jobs:
       - name: Verify update launch waits for playback readiness
         run: python3 scripts/verify-update-readiness.py "$(swift build --show-bin-path)/Motionpaper"
 
+      - name: Verify release metadata and localization consistency
+        run: |
+          if [ "${{ steps.target.outputs.channel }}" = stable ]; then
+            python3 scripts/verify-release-metadata.py --expected-version "${{ steps.target.outputs.version }}"
+          else
+            python3 scripts/verify-release-metadata.py
+          fi
+
       - name: Test compatibility verifier contract
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
@@ -96,6 +104,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           MOTIONPAPER_RELEASE_CHANNEL: ${{ steps.target.outputs.channel }}
           MOTIONPAPER_VERSION: ${{ steps.target.outputs.version }}
+          MOTIONPAPER_UPDATE_PUBLIC_KEY: ${{ vars.MOTIONPAPER_UPDATE_PUBLIC_KEY }}
         run: sh scripts/build-app.sh release
 
       - name: Verify wallpaper linking and native assertion ownership
@@ -250,4 +259,5 @@ jobs:
           DEFAULT_BRANCH: ${{ needs.build.outputs.default_branch }}
           MOTIONPAPER_RELEASE_CHANNEL: ${{ needs.build.outputs.channel }}
           MOTIONPAPER_VERSION: ${{ needs.build.outputs.version }}
+          MOTIONPAPER_UPDATE_SIGNING_KEY: ${{ secrets.MOTIONPAPER_UPDATE_SIGNING_KEY }}
         run: bash scripts/publish-release.sh

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Synchronization
 import Testing
@@ -203,6 +204,103 @@ struct UpdateServiceTests {
             await #expect(throws: UpdateError.self) { try await fixture.service().check() }
             #expect(FeedProtocol.requests.count == 1)
         }
+    }
+
+    @Test
+    func ed25519SignedFeedsAreVerifiedAndTamperingOrMissingSignaturesAreRejected() throws {
+        let privateKey = Curve25519.Signing.PrivateKey()
+        let publicKey = privateKey.publicKey
+        let otherPublicKey = Curve25519.Signing.PrivateKey().publicKey
+
+        func makeSignedFeed(autobuild: [String: Any]? = entry(), stable: [String: Any]? = nil,
+                            signingKey: Curve25519.Signing.PrivateKey? = privateKey,
+                            overrideSignature: String? = nil) throws -> Data {
+            var document: [String: Any] = [:]
+            if let autobuild { document["autobuild"] = autobuild }
+            if let stable { document["stable"] = stable }
+            let unsignedData = try JSONSerialization.data(withJSONObject: document)
+            let decodedAutobuild = autobuild.flatMap { dict -> UpdateFeed.Entry? in
+                guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return nil }
+                return try? JSONDecoder().decode(UpdateFeed.Entry.self, from: data)
+            }
+            let decodedStable = stable.flatMap { dict -> UpdateFeed.Entry? in
+                guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return nil }
+                return try? JSONDecoder().decode(UpdateFeed.Entry.self, from: data)
+            }
+            if let overrideSignature {
+                document["signature"] = overrideSignature
+            } else if let signingKey {
+                let payload = UpdateFeed.canonicalSigningPayload(autobuild: decodedAutobuild, stable: decodedStable)
+                let signature = try signingKey.signature(for: payload)
+                document["signature"] = signature.base64EncodedString()
+            } else {
+                return unsignedData
+            }
+            return try JSONSerialization.data(withJSONObject: document)
+        }
+
+        let signedAutobuild = try makeSignedFeed()
+        let parsed = try UpdateFeed(data: signedAutobuild, url: feedURL, publicKey: publicKey)
+        #expect(parsed.autobuild?.commit == commit)
+
+        let parsedKey = try UpdateService.parsePublicKey(publicKey.rawRepresentation.base64EncodedString())
+        #expect(try UpdateFeed(data: signedAutobuild, url: feedURL, publicKey: parsedKey).autobuild?.commit == commit)
+
+        // Unsigned feed fails when a public key is configured.
+        let unsigned = try makeSignedFeed(signingKey: nil)
+        #expect(throws: UpdateError.self) {
+            try UpdateFeed(data: unsigned, url: feedURL, publicKey: publicKey)
+        }
+
+        // Wrong public key fails.
+        #expect(throws: UpdateError.self) {
+            try UpdateFeed(data: signedAutobuild, url: feedURL, publicKey: otherPublicKey)
+        }
+
+        // Tampered payload fails.
+        var tamperedObject = try #require(JSONSerialization.jsonObject(with: signedAutobuild) as? [String: Any])
+        var tamperedEntry = try #require(tamperedObject["autobuild"] as? [String: Any])
+        tamperedEntry["size"] = 4
+        tamperedObject["autobuild"] = tamperedEntry
+        let tamperedData = try JSONSerialization.data(withJSONObject: tamperedObject)
+        #expect(throws: UpdateError.self) {
+            try UpdateFeed(data: tamperedData, url: feedURL, publicKey: publicKey)
+        }
+
+        // Malformed signature is rejected even without a configured public key.
+        let malformedSig = try makeSignedFeed(overrideSignature: "not-a-64-byte-signature")
+        #expect(throws: UpdateError.self) {
+            try UpdateFeed(data: malformedSig, url: feedURL, publicKey: nil)
+        }
+
+        // Invalid public key format fails closed.
+        #expect(throws: UpdateError.self) {
+            try UpdateService.parsePublicKey("short")
+        }
+    }
+
+    @Test
+    func downloadReportsProgressToCaller() async throws {
+        let payload = Data("abc".utf8)
+        let fixture = Fixture(responses: [.init(body: payload, headers: ["Content-Length": "3"])])
+        defer { fixture.close() }
+        let manifest = UpdateManifest(
+            commit: commit, publishedAt: Date(),
+            downloadURL: URL(string: "https://github.com/notCorwin/Motionpaper/releases/download/Autobuild/Motionpaper-aaaaaaaaaaaa.dmg")!,
+            sha256: digest, size: 3
+        )
+        let observed = Mutex<[UpdateDownloadProgress]>([])
+        let verified = try await fixture.service().withDownloadedImage(manifest, onProgress: { progress in
+            observed.withLock { $0.append(progress) }
+        }) { url in
+            try UpdateService.verify(url, manifest: manifest)
+        }
+        #expect(verified)
+        let updates = observed.withLock { $0 }
+        #expect(!updates.isEmpty)
+        #expect(updates.last?.percentage == 100)
+        #expect(updates.last?.completedBytes == 3)
+        #expect(updates.last?.totalBytes == 3)
     }
 }
 

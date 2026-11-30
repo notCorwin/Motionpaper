@@ -31,8 +31,7 @@ struct UpdateControllerTests {
         } else {
             #expect(Bool(false), "Opening the menu should make the Autobuild available.")
         }
-        #expect(stableChanges.count == 2)
-        #expect(stableChanges.first.flatMap { $0 } == nil)
+        #expect(stableChanges.count == 1)
         #expect(stableChanges.last.flatMap { $0?.version?.description } == "1.2.3")
         #expect(fixture.protocolState.feedRequestCount == 1)
         #expect(fixture.protocolState.requestedURLs.count == 2)
@@ -74,27 +73,57 @@ struct UpdateControllerTests {
     }
 
     @Test
-    func aLaterMenuOpenChecksTheCurrentFeedAgain() async throws {
-        let fixture = try UpdateControllerFixture()
+    func menuOpenRespectsCooldownAndRefreshesSilentlyAfterCooldownWithoutFlicker() async throws {
+        let fixture = try UpdateControllerFixture(checkCooldown: .seconds(60))
         var stableChanges: [UpdateManifest?] = []
+        var observedCheckingDuringSecondOpen = false
         fixture.controller.onStableReleaseChange = { stableChanges.append($0) }
 
         fixture.controller.menuWillOpen()
         let firstCheckFinished = await waitUntil {
-            stableChanges.count == 2 && isAvailable(fixture.controller.state)
+            stableChanges.count == 1 && isAvailable(fixture.controller.state)
         }
         #expect(firstCheckFinished)
         #expect(fixture.protocolState.feedRequestCount == 1)
 
-        fixture.protocolState.setFeed(try updateFeed(autobuildCommit: String(repeating: "a", count: 40)))
+        // Reopening within the cooldown skips redundant network requests.
+        fixture.advanceClock(by: .seconds(30))
         fixture.controller.menuWillOpen()
-        let secondCheckFinished = await waitUntil {
-            stableChanges.count == 4 && isUpToDateState(fixture.controller.state)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(fixture.protocolState.feedRequestCount == 1)
+        #expect(isAvailable(fixture.controller.state))
+
+        // After cooldown, menuWillOpen refreshes in background while keeping .available and stable entry intact.
+        fixture.advanceClock(by: .seconds(31))
+        fixture.protocolState.setFeed(try updateFeed(autobuildCommit: String(repeating: "a", count: 40)))
+        fixture.controller.onStateChange = { state in
+            if isChecking(state) { observedCheckingDuringSecondOpen = true }
         }
+        fixture.controller.menuWillOpen()
+        #expect(isAvailable(fixture.controller.state))
+        let secondCheckFinished = await waitUntil { isUpToDateState(fixture.controller.state) }
         #expect(secondCheckFinished)
+        #expect(!observedCheckingDuringSecondOpen)
         #expect(fixture.protocolState.feedRequestCount == 2)
-        #expect(stableChanges.count == 4)
+        // Stable version did not change, so onStableReleaseChange never flickered to nil and back.
+        #expect(stableChanges.count == 1)
         #expect(stableChanges.last.flatMap { $0?.version?.description } == "1.2.3")
+
+        await fixture.stopController()
+    }
+
+    @Test
+    func installingAvailableUpdateCancelsBackgroundRefreshImmediately() async throws {
+        let fixture = try UpdateControllerFixture(checkCooldown: .seconds(10))
+        fixture.controller.menuWillOpen()
+        #expect(await waitUntil { isAvailable(fixture.controller.state) })
+
+        fixture.advanceClock(by: .seconds(11))
+        fixture.controller.menuWillOpen()
+        // Available state remains active during background refresh, so install starts immediately.
+        #expect(isAvailable(fixture.controller.state))
+        fixture.controller.installAvailableUpdate()
+        #expect(isDownloading(fixture.controller.state))
 
         await fixture.stopController()
     }
@@ -208,7 +237,7 @@ struct UpdateControllerTests {
 
         var downloadingManifests: [UpdateManifest] = []
         fixture.controller.onStateChange = { state in
-            if case let .downloading(manifest) = state { downloadingManifests.append(manifest) }
+            if case let .downloading(manifest, _) = state { downloadingManifests.append(manifest) }
         }
 
         fixture.controller.installAvailableUpdate()
@@ -296,7 +325,7 @@ struct UpdateControllerTests {
 
         var downloadingManifests: [UpdateManifest] = []
         fixture.controller.onStateChange = { state in
-            if case let .downloading(manifest) = state { downloadingManifests.append(manifest) }
+            if case let .downloading(manifest, _) = state { downloadingManifests.append(manifest) }
         }
         fixture.controller.installStableRelease()
         #expect(await waitUntil { installationFailure(fixture.controller.state) != nil })
@@ -404,6 +433,23 @@ struct UpdateControllerTests {
         #expect(fixture.protocolState.downloadRequestCount == 1)
         await fixture.stopController()
     }
+    @Test
+    func downloadProgressIsReportedThroughWithUpdateImage() async throws {
+        let fixture = try UpdateControllerFixture()
+        let manifest = try #require(try await fixture.service.check())
+        fixture.protocolState.setDownloadStatuses([200])
+        var reportedPercentages: [Int] = []
+        _ = try await fixture.controller.withUpdateImage(
+            manifest,
+            using: fixture.service,
+            onProgress: { progress in
+                Task { @MainActor in reportedPercentages.append(progress.percentage) }
+            }
+        ) { _, target in target.commit }
+        let reached100 = await waitUntil { reportedPercentages.contains(100) }
+        #expect(reached100)
+        await fixture.stopController()
+    }
 }
 
 @MainActor
@@ -413,8 +459,10 @@ private final class UpdateControllerFixture {
     let controller: UpdateController
     let service: UpdateService
     private let directory: URL
+    private var currentTime = ContinuousClock.now
 
-    init(currentCommit: String = String(repeating: "a", count: 40), feed: Data? = nil) throws {
+    init(currentCommit: String = String(repeating: "a", count: 40), feed: Data? = nil,
+         checkCooldown: Duration = .seconds(60)) throws {
         let feedData: Data
         if let feed { feedData = feed }
         else { feedData = try updateFeed() }
@@ -428,7 +476,16 @@ private final class UpdateControllerFixture {
 
         service = UpdateService(feedURL: feedURL, currentCommit: currentCommit,
                                     channel: .autobuild, directory: directory, session: session)
-        controller = UpdateController(service: service, channel: .autobuild)
+        let box = ClockBox(now: currentTime)
+        self.clockBox = box
+        controller = UpdateController(service: service, channel: .autobuild,
+                                      checkCooldown: checkCooldown, now: { box.now })
+    }
+
+    private let clockBox: ClockBox
+
+    func advanceClock(by duration: Duration) {
+        clockBox.now = clockBox.now.advanced(by: duration)
     }
 
     func stopController() async {
@@ -436,6 +493,12 @@ private final class UpdateControllerFixture {
         session.invalidateAndCancel()
         try? FileManager.default.removeItem(at: directory)
     }
+}
+
+@MainActor
+private final class ClockBox {
+    var now: ContinuousClock.Instant
+    init(now: ContinuousClock.Instant) { self.now = now }
 }
 
 @MainActor

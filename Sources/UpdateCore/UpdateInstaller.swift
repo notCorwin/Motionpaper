@@ -1,8 +1,13 @@
 import CryptoKit
 import Darwin
 import Foundation
+import OSLog
+import Synchronization
 
 public enum UpdateInstaller {
+    private static let logger = Logger(subsystem: "local.motionpaper.app", category: "installer")
+    private static let maxCapturedErrorBytes = 4096
+
     public static func validateDestination(_ application: URL) throws {
         let application = application.resolvingSymlinksInPath()
         let volume = try application.resourceValues(forKeys: [.volumeIsReadOnlyKey, .volumeSupportsSwapRenamingKey])
@@ -35,31 +40,35 @@ public enum UpdateInstaller {
 
         let mount = directory.appendingPathComponent("Image", isDirectory: true)
         try manager.createDirectory(at: mount, withIntermediateDirectories: false)
-        // Also attempt detach if attach fails after partially mounting the volume.
         var detached = false
-        defer {
-            if !detached { try? run("/usr/bin/hdiutil", ["detach", "-force", "-quiet", mount.path]) }
-        }
-        try Task.checkCancellation()
-        try run("/usr/bin/hdiutil", ["attach", "-readonly", "-nobrowse", "-noautoopen", "-quiet",
-                                    "-mountpoint", mount.path, image.path])
-        try Task.checkCancellation()
-        let source = mount.appendingPathComponent("Motionpaper.app", isDirectory: true)
-        guard source.resolvingSymlinksInPath() == source else { throw UpdateError.invalidApplication }
-        try run("/usr/bin/ditto", [source.path, update.replacement.path])
-        try Task.checkCancellation()
-        try validateApplication(update.replacement, commit: manifest.commit, version: manifest.version)
-        try run("/usr/bin/hdiutil", ["detach", "-quiet", mount.path])
-        detached = true
-        try manager.removeItem(at: mount)
-        try Task.checkCancellation()
+        do {
+            try Task.checkCancellation()
+            try await run("/usr/bin/hdiutil", ["attach", "-readonly", "-nobrowse", "-noautoopen", "-quiet",
+                                               "-mountpoint", mount.path, image.path])
+            try Task.checkCancellation()
+            let source = mount.appendingPathComponent("Motionpaper.app", isDirectory: true)
+            guard source.resolvingSymlinksInPath() == source else { throw UpdateError.invalidApplication }
+            try await run("/usr/bin/ditto", [source.path, update.replacement.path])
+            try Task.checkCancellation()
+            try await validateApplication(update.replacement, commit: manifest.commit, version: manifest.version)
+            try await run("/usr/bin/hdiutil", ["detach", "-quiet", mount.path])
+            detached = true
+            try manager.removeItem(at: mount)
+            try Task.checkCancellation()
 
-        // The running helper must survive replacement of its containing app bundle.
-        try manager.copyItem(at: destination.appendingPathComponent("Contents/Helpers/MotionpaperUpdater"),
-                             to: update.helper)
-        try JSONEncoder().encode(update).write(to: directory.appendingPathComponent("update.json"), options: .atomic)
-        prepared = true
-        return update
+            // The running helper must survive replacement of its containing app bundle.
+            try manager.copyItem(at: destination.appendingPathComponent("Contents/Helpers/MotionpaperUpdater"),
+                                 to: update.helper)
+            try JSONEncoder().encode(update).write(to: directory.appendingPathComponent("update.json"), options: .atomic)
+            prepared = true
+            return update
+        } catch {
+            // Also attempt detach if attach fails after partially mounting the volume or on cancellation.
+            if !detached {
+                try? await run("/usr/bin/hdiutil", ["detach", "-force", "-quiet", mount.path], allowCancellation: false)
+            }
+            throw error
+        }
     }
 
     public static func installationInProgress(application: URL) throws -> Bool {
@@ -93,7 +102,7 @@ public enum UpdateInstaller {
             }
             let mount = directory.appendingPathComponent("Image", isDirectory: true)
             if FileManager.default.fileExists(atPath: mount.path) {
-                try? run("/usr/bin/hdiutil", ["detach", "-force", "-quiet", mount.path])
+                try? await run("/usr/bin/hdiutil", ["detach", "-force", "-quiet", mount.path])
             }
             try FileManager.default.removeItem(at: directory)
         }
@@ -145,7 +154,7 @@ public enum UpdateInstaller {
         return commit
     }
 
-    static func validateApplication(_ application: URL, commit: String, version: ReleaseVersion? = nil) throws {
+    static func validateApplication(_ application: URL, commit: String, version: ReleaseVersion? = nil) async throws {
         guard try bundleCommit(application) == commit else { throw UpdateError.invalidApplication }
         if let version {
             let data = try Data(contentsOf: application.appendingPathComponent("Contents/Info.plist"))
@@ -155,21 +164,150 @@ public enum UpdateInstaller {
                 throw UpdateError.invalidApplication
             }
         }
-        try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "--all-architectures",
-                                    "-R", "=identifier \"local.motionpaper.app\"", application.path])
+        try await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "--all-architectures",
+                                            "-R", "=identifier \"local.motionpaper.app\"", application.path])
     }
 
-    private static func run(_ executable: String, _ arguments: [String]) throws {
+    static func run(_ executable: String, _ arguments: [String], allowCancellation: Bool = true) async throws {
+        if allowCancellation { try Task.checkCancellation() }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw UpdateError.installCommand(URL(fileURLWithPath: executable).lastPathComponent, process.terminationStatus)
+        let stderrPipe = Pipe()
+        process.standardError = stderrPipe
+        let stderrBuffer = BoundedErrorBuffer(limit: maxCapturedErrorBytes)
+        let readHandle = stderrPipe.fileHandleForReading
+        readHandle.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            stderrBuffer.append(chunk)
+        }
+
+        let state = ProcessCancellationState(process: process)
+        let result: (status: Int32, cancelled: Bool) = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let gate = ContinuationGate()
+                process.terminationHandler = { terminated in
+                    readHandle.readabilityHandler = nil
+                    if let remaining = try? readHandle.readToEnd(), !remaining.isEmpty {
+                        stderrBuffer.append(remaining)
+                    }
+                    try? readHandle.close()
+                    let wasCancelled = state.markFinished()
+                    if gate.claim() {
+                        continuation.resume(returning: (terminated.terminationStatus, wasCancelled))
+                    }
+                }
+                do {
+                    try process.run()
+                    try? stderrPipe.fileHandleForWriting.close()
+                    if allowCancellation && Task.isCancelled {
+                        state.cancelIfRunning()
+                    }
+                } catch {
+                    readHandle.readabilityHandler = nil
+                    try? readHandle.close()
+                    try? stderrPipe.fileHandleForWriting.close()
+                    _ = state.markFinished()
+                    if gate.claim() {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        } onCancel: {
+            if allowCancellation {
+                state.cancelIfRunning()
+            }
+        }
+
+        if allowCancellation && (result.cancelled || Task.isCancelled) {
+            throw CancellationError()
+        }
+        guard result.status == 0 else {
+            let name = URL(fileURLWithPath: executable).lastPathComponent
+            let detail = stderrBuffer.formattedOutput()
+            if detail.isEmpty {
+                logger.error("Install command \(name, privacy: .public) failed with status \(result.status, privacy: .public)")
+            } else {
+                logger.error("Install command \(name, privacy: .public) failed with status \(result.status, privacy: .public): \(detail, privacy: .public)")
+            }
+            throw UpdateError.installCommand(name, result.status)
+        }
+    }
+}
+
+private final class BoundedErrorBuffer: Sendable {
+    private let limit: Int
+    private let state = Mutex<(data: Data, truncated: Bool)>((Data(), false))
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    func append(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        state.withLock { current in
+            let remaining = limit - current.data.count
+            if remaining <= 0 {
+                current.truncated = true
+                return
+            }
+            if chunk.count > remaining {
+                current.data.append(chunk.prefix(remaining))
+                current.truncated = true
+            } else {
+                current.data.append(chunk)
+            }
+        }
+    }
+
+    func formattedOutput() -> String {
+        let snapshot = state.withLock { $0 }
+        let text = String(decoding: snapshot.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+        return snapshot.truncated ? "\(text) [truncated]" : text
+    }
+}
+
+private final class ContinuationGate: Sendable {
+    private let resumed = Mutex(false)
+
+    func claim() -> Bool {
+        resumed.withLock { current in
+            guard !current else { return false }
+            current = true
+            return true
+        }
+    }
+}
+
+private final class ProcessCancellationState: @unchecked Sendable {
+    private let process: Process
+    private let state = Mutex<(finished: Bool, cancelled: Bool)>((false, false))
+
+    init(process: Process) {
+        self.process = process
+    }
+
+    func cancelIfRunning() {
+        let shouldTerminate = state.withLock { current -> Bool in
+            current.cancelled = true
+            return !current.finished
+        }
+        if shouldTerminate, process.isRunning {
+            process.terminate()
+        }
+    }
+
+    func markFinished() -> Bool {
+        state.withLock { current in
+            current.finished = true
+            return current.cancelled
         }
     }
 }
@@ -296,7 +434,7 @@ public struct PreparedUpdate: Codable, Sendable {
         guard try UpdateInstaller.applicationIdentity(destination) == previousIdentity else {
             throw UpdateError.installationChanged
         }
-        try UpdateInstaller.validateApplication(replacement, commit: commit)
+        try await UpdateInstaller.validateApplication(replacement, commit: commit)
         let replacementIdentity = try UpdateInstaller.applicationIdentity(replacement)
         try exchange()
         do {
