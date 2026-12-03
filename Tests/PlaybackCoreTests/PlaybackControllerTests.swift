@@ -5,7 +5,11 @@ import Testing
 @MainActor
 private final class Session: PlaybackSession {
     private(set) var releases = 0
-    func release() { releases += 1 }
+    var onRelease: (() -> Void)?
+    func release() {
+        releases += 1
+        onRelease?()
+    }
 }
 
 private enum TransientFailure: Error { case unavailable }
@@ -292,7 +296,9 @@ func refreshReacquiresActiveSessionAndIgnoresDisabledOrPermanentFailure() async 
     #expect(first.releases == 1)
     #expect(second.releases == 0)
 
-    controller.setEnabled(false)
+    second.onRelease = { [weak controller] in controller?.setEnabled(false) }
+    controller.refresh()
+    #expect(controller.state == .disabled)
     #expect(second.releases == 1)
 
     var permanentAttempts = 0
@@ -307,6 +313,7 @@ func refreshReacquiresActiveSessionAndIgnoresDisabledOrPermanentFailure() async 
     }
     failing.refresh()
     try await Task.sleep(for: .milliseconds(25))
+    #expect(acquisitions == 2)
     #expect(permanentAttempts == 1)
     failing.setEnabled(false)
 }

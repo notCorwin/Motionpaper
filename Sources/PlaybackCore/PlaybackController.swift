@@ -29,6 +29,25 @@ public final class PlaybackController {
         case failed(String)
     }
 
+    private enum Activity {
+        case acquiring(request: Task<Void, Never>, deadline: Task<Void, Never>)
+        case playing(any PlaybackSession)
+        case waitingToRetry(Task<Void, Never>)
+        case failed
+
+        @MainActor
+        func stop() {
+            switch self {
+            case .acquiring(let request, let deadline):
+                deadline.cancel()
+                request.cancel()
+            case .playing(let session): session.release()
+            case .waitingToRetry(let retry): retry.cancel()
+            case .failed: break
+            }
+        }
+    }
+
     public private(set) var state: State = .disabled {
         didSet { onStateChange?(state) }
     }
@@ -37,12 +56,7 @@ public final class PlaybackController {
     private let acquire: @MainActor () async throws -> any PlaybackSession
     private let acquisitionTimeout: Duration
     private let retryInterval: Duration
-    private var isEnabled = false
-    private var session: (any PlaybackSession)?
-    private var request: Task<Void, Never>?
-    private var timeout: Task<Void, Never>?
-    private var retry: Task<Void, Never>?
-    private var generation: UInt64 = 0
+    private var activity: Activity?
 
     public init(acquisitionTimeout: Duration = .seconds(10),
                 retryInterval: Duration = .seconds(3),
@@ -55,118 +69,86 @@ public final class PlaybackController {
     }
 
     public func setEnabled(_ enabled: Bool) {
-        guard isEnabled != enabled else { return }
-        isEnabled = enabled
         if enabled {
-            startAcquisition()
-            return
+            if activity == nil { startAcquisition() }
+        } else if let previous = activity {
+            activity = nil
+            previous.stop()
+            if activity == nil, state != .disabled { state = .disabled }
         }
-
-        generation &+= 1
-        let currentGeneration = generation
-        let previousRequest = request
-        let previousTimeout = timeout
-        let previousRetry = retry
-        let previousSession = session
-        request = nil
-        timeout = nil
-        retry = nil
-        session = nil
-        previousRequest?.cancel()
-        previousTimeout?.cancel()
-        previousRetry?.cancel()
-        previousSession?.release()
-        guard generation == currentGeneration, !isEnabled else { return }
-        state = .disabled
     }
 
     /// Re-acquires the active playback assertion (for example after system or display wake).
     /// No-ops if playback is disabled, an acquisition is already in flight, or playback failed permanently.
     public func refresh() {
-        guard isEnabled, request == nil else { return }
-        if case .failed = state { return }
-        let previousRetry = retry
-        let previousSession = session
-        retry = nil
-        session = nil
-        previousRetry?.cancel()
-        previousSession?.release()
-        startAcquisition()
+        switch activity {
+        case .playing, .waitingToRetry: startAcquisition()
+        default: break
+        }
     }
 
     private func startAcquisition() {
-        generation &+= 1
-        let currentGeneration = generation
-        request = Task { @MainActor [weak self, acquire] in
-            guard !Task.isCancelled, self?.generation == currentGeneration,
-                  self?.isEnabled == true else { return }
-            do {
-                let acquired = try await acquire()
-                guard let self, self.generation == currentGeneration,
-                      self.isEnabled, !Task.isCancelled else {
-                    acquired.release()
-                    return
-                }
-                self.session = acquired
-                self.request = nil
-                let previousTimeout = self.timeout
-                self.timeout = nil
-                previousTimeout?.cancel()
-                guard self.generation == currentGeneration, self.isEnabled else { return }
+        let previous = activity
+        // Native acquisition can ignore cancellation or never resume, so its
+        // deadline must not wait for the request task to finish.
+        let deadline = Task { @MainActor [weak self, acquisitionTimeout] in
+            do { try await Task.sleep(for: acquisitionTimeout) }
+            catch { return }
+            guard let self, !Task.isCancelled, case .acquiring(let request, _) = self.activity else { return }
+            let message = PlaybackLocalization.string(
+                "playback.timeout",
+                zhHans: "开始播放超时。",
+                en: "Timed out starting wallpaper playback."
+            )
+            self.scheduleRetry(message, cancelling: request)
+        }
+        let request = Task { @MainActor [weak self, acquire] in
+            guard self != nil, !Task.isCancelled else {
+                deadline.cancel()
+                return
+            }
+            let result: Result<any PlaybackSession, any Error>
+            do { result = .success(try await acquire()) }
+            catch { result = .failure(error) }
+            deadline.cancel()
+            guard let self, !Task.isCancelled else {
+                if case .success(let session) = result { session.release() }
+                return
+            }
+            switch result {
+            case .success(let session):
+                self.activity = .playing(session)
                 self.state = .enabled
-            } catch {
-                guard let self, self.generation == currentGeneration,
-                      self.isEnabled, !Task.isCancelled else { return }
-                self.request = nil
-                let previousTimeout = self.timeout
-                self.timeout = nil
-                previousTimeout?.cancel()
-                guard self.generation == currentGeneration, self.isEnabled else { return }
+            case .failure(let error):
                 let message = String(describing: error)
+                guard !Task.isCancelled else { return }
                 if error is any NonRetryablePlaybackError {
+                    self.activity = .failed
                     self.state = .failed(message)
                 } else {
                     self.scheduleRetry(message)
                 }
             }
         }
-        // Native acquisition can ignore cancellation or never resume, so its
-        // deadline must not wait for the request task to finish.
-        timeout = Task { @MainActor [weak self, acquisitionTimeout] in
-            do { try await Task.sleep(for: acquisitionTimeout) }
-            catch { return }
-            guard let self, self.generation == currentGeneration,
-                  self.isEnabled, !Task.isCancelled else { return }
-            self.generation &+= 1
-            let timeoutGeneration = self.generation
-            let previousRequest = self.request
-            self.request = nil
-            self.timeout = nil
-            previousRequest?.cancel()
-            guard self.generation == timeoutGeneration, self.isEnabled else { return }
-            let message = PlaybackLocalization.string(
-                "playback.timeout",
-                zhHans: "开始播放超时。",
-                en: "Timed out starting wallpaper playback."
-            )
-            self.scheduleRetry(message)
-        }
+        // Releasing a session can reenter the controller. Reserve this request first.
+        activity = .acquiring(request: request, deadline: deadline)
+        previous?.stop()
+        guard !request.isCancelled else { return }
         // Keep recovery visible while the next acquisition is in flight.
         if case .retrying = state { return }
         state = .starting
     }
 
-    private func scheduleRetry(_ message: String) {
-        generation &+= 1
-        let currentGeneration = generation
-        retry = Task { @MainActor [weak self, retryInterval] in
+    private func scheduleRetry(_ message: String, cancelling request: Task<Void, Never>? = nil) {
+        let retry = Task { @MainActor [weak self, retryInterval] in
             do { try await Task.sleep(for: retryInterval) }
             catch { return }
-            guard let self, self.generation == currentGeneration,
-                  self.isEnabled, !Task.isCancelled else { return }
-            self.retry = nil
-            self.startAcquisition()
+            guard !Task.isCancelled else { return }
+            self?.startAcquisition()
         }
+        activity = .waitingToRetry(retry)
+        request?.cancel()
+        guard !retry.isCancelled else { return }
         state = .retrying(message)
     }
 }
