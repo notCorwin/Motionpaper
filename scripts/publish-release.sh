@@ -216,12 +216,7 @@ if [[ $count == 1 ]]; then
     jq '.[0]' "$work_dir/matches.json" >"$release_file"
 else
     release_name="Motionpaper $version"
-    release_notes="Support/ReleaseNotes/$version.md"
-    if [[ -f $release_notes ]]; then
-        cp "$release_notes" "$work_dir/release-body.md"
-    else
-        printf 'Motionpaper stable release %s.\n' "$version" >"$work_dir/release-body.md"
-    fi
+    printf 'Motionpaper stable release %s.\n' "$version" >"$work_dir/release-body.md"
     jq -n --arg tag_name "$tag" --arg target_commitish "$commit" --arg name "$release_name" \
         --rawfile body "$work_dir/release-body.md" \
         '{tag_name: $tag_name, target_commitish: $target_commitish, name: $name, body: $body, draft: true, prerelease: false, make_latest: "false"}' \

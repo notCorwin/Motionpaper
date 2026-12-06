@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify release metadata, ReleaseNotes templates, and localization consistency."""
+"""Verify release metadata and localization consistency."""
 
 import argparse
 import json
@@ -78,16 +78,6 @@ def verify_repository(root: Path, expected_version: str | None = None) -> dict:
     if not isinstance(localizations, list) or set(localizations) != {"en", "zh-Hans"}:
         raise MetadataError(f"CFBundleLocalizations must contain en and zh-Hans, got: {localizations!r}")
 
-    release_notes_dir = root / "Support" / "ReleaseNotes"
-    template_path = release_notes_dir / "TEMPLATE.md"
-    if not template_path.is_file() or not template_path.read_text(encoding="utf-8").strip():
-        raise MetadataError(f"missing or empty release notes template: {template_path}")
-
-    notes_version = expected_version or short_version
-    notes_path = release_notes_dir / f"{notes_version}.md"
-    if not notes_path.is_file() or not notes_path.read_text(encoding="utf-8").strip():
-        raise MetadataError(f"missing or empty release notes for version {notes_version}: {notes_path}")
-
     en_strings = parse_strings_file(root / "Support" / "Localization" / "en.lproj" / "Localizable.strings")
     zh_strings = parse_strings_file(root / "Support" / "Localization" / "zh-Hans.lproj" / "Localizable.strings")
     missing_in_en = sorted(set(zh_strings) - set(en_strings))
@@ -104,7 +94,6 @@ def verify_repository(root: Path, expected_version: str | None = None) -> dict:
 
     return {
         "version": short_version,
-        "releaseNotes": str(notes_path),
         "localizationKeys": len(en_strings),
     }
 

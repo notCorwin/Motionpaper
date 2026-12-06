@@ -234,14 +234,11 @@ class PublishReleaseTests(unittest.TestCase):
         state = empty_state()
         state["tags"]["v1.2.3"] = {"type": "tag", "sha": "c" * 40}
         state["tag_objects"] = {"c" * 40: {"type": "commit", "sha": commit}}
-        notes = self.root / "Support" / "ReleaseNotes" / "1.2.3.md"
-        notes.parent.mkdir(parents=True)
-        notes.write_text("Release notes\n", encoding="utf-8")
         result, state = self.publish(state, commit)
         self.assert_success(result)
         self.assertEqual(state["latest"], "v1.2.3")
         release, = state["releases"]
-        self.assertEqual(release["body"], notes.read_text())
+        self.assertEqual(release["body"], "Motionpaper stable release 1.2.3.\n")
         self.assertFalse(release["draft"])
         package, = release["assets"]
         self.assertEqual(package["name"], "Motionpaper-v1.2.3.dmg")

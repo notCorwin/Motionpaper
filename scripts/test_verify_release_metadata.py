@@ -17,13 +17,11 @@ spec.loader.exec_module(metadata)
 
 class VerifyReleaseMetadataTests(unittest.TestCase):
     def make_repo(self, root: Path, version="1.2.3", bundle_version=None,
-                  en_strings='"a" = "A";\n', zh_strings='"a" = "甲";\n',
-                  include_notes=True, include_template=True):
+                  en_strings='"a" = "A";\n', zh_strings='"a" = "甲";\n'):
         support = root / "Support"
-        notes = support / "ReleaseNotes"
         en_dir = support / "Localization" / "en.lproj"
         zh_dir = support / "Localization" / "zh-Hans.lproj"
-        for directory in (notes, en_dir, zh_dir):
+        for directory in (en_dir, zh_dir):
             directory.mkdir(parents=True, exist_ok=True)
         with (support / "Info.plist").open("wb") as stream:
             plistlib.dump({
@@ -32,10 +30,6 @@ class VerifyReleaseMetadataTests(unittest.TestCase):
                 "CFBundleShortVersionString": version,
                 "CFBundleVersion": bundle_version or version,
             }, stream)
-        if include_template:
-            (notes / "TEMPLATE.md").write_text("# Template\n", encoding="utf-8")
-        if include_notes:
-            (notes / f"{version}.md").write_text("Release notes\n", encoding="utf-8")
         (en_dir / "Localizable.strings").write_text(en_strings, encoding="utf-8")
         (zh_dir / "Localizable.strings").write_text(zh_strings, encoding="utf-8")
 
@@ -53,18 +47,6 @@ class VerifyReleaseMetadataTests(unittest.TestCase):
             self.assertEqual(summary["version"], "1.2.3")
             with self.assertRaisesRegex(metadata.MetadataError, "does not match expected"):
                 metadata.verify_repository(root, expected_version="1.2.4")
-
-    def test_missing_release_notes_or_template_is_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            self.make_repo(root, include_notes=False)
-            with self.assertRaisesRegex(metadata.MetadataError, "release notes"):
-                metadata.verify_repository(root)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            self.make_repo(root, include_template=False)
-            with self.assertRaisesRegex(metadata.MetadataError, "template"):
-                metadata.verify_repository(root)
 
     def test_localization_key_mismatch_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
