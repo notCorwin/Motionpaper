@@ -373,5 +373,104 @@ func playbackPolicyPausesInLowPowerModeAndDebouncesWakeRefresh() async throws {
     #expect(controller.state == .disabled)
     #expect(sessions[2].releases == 1)
 
+    let policySnapshot = policy.diagnosticsSnapshot
+    #expect(policySnapshot.wakeEventsReceived == 4)
+    #expect(policySnapshot.wakeRefreshesTriggered == 2)
+    #expect(policySnapshot.wakeRefreshesDebounced == 1)
+    #expect(policySnapshot.wakeEventsIgnoredLowPower == 1)
+    #expect(policySnapshot.lastWakeAt != nil)
+
     policy.stop()
+}
+
+@Test @MainActor
+func diagnosticsSnapshotTracksFailuresTimeoutsAndManualRetryAfterPermanentFailure() async throws {
+    let underlying = NSError(domain: "com.apple.xpc", code: 4099, userInfo: [NSLocalizedDescriptionKey: "XPC interrupted"])
+    let nestedError = NSError(
+        domain: "com.apple.wallpaper",
+        code: 12,
+        userInfo: [
+            NSLocalizedDescriptionKey: "Wallpaper service unreachable",
+            NSUnderlyingErrorKey: underlying,
+        ]
+    )
+
+    var attempt = 0
+    var stalled: CheckedContinuation<any PlaybackSession, any Error>?
+    let session = Session()
+    let controller = PlaybackController(acquisitionTimeout: .milliseconds(20), retryInterval: .milliseconds(10)) {
+        attempt += 1
+        switch attempt {
+        case 1:
+            return try await withCheckedThrowingContinuation { stalled = $0 }
+        case 2:
+            throw nestedError
+        case 3:
+            throw PermanentFailure.unavailable
+        default:
+            return session
+        }
+    }
+
+    let policy = PlaybackPolicyController(playback: controller)
+    policy.start(isLowPowerMode: false)
+
+    try await waitFor {
+        if case .failed = controller.state { return true }
+        return false
+    }
+    stalled?.resume(throwing: TransientFailure.unavailable)
+
+    let failedSnapshot = controller.diagnosticsSnapshot
+    #expect(failedSnapshot.acquisitionAttempts == 3)
+    #expect(failedSnapshot.successfulAcquisitions == 0)
+    #expect(failedSnapshot.failureCount == 3)
+    #expect(failedSnapshot.consecutiveFailures == 3)
+    #expect(failedSnapshot.timeoutCount == 1)
+    #expect(failedSnapshot.lastFailureAt != nil)
+    #expect(failedSnapshot.lastError != nil)
+
+    // Manual refresh retries even after a permanent failure.
+    #expect(policy.manualRefresh() == true)
+    try await waitFor { controller.state == .enabled }
+
+    let recoveredSnapshot = controller.diagnosticsSnapshot
+    #expect(recoveredSnapshot.acquisitionAttempts == 4)
+    #expect(recoveredSnapshot.successfulAcquisitions == 1)
+    #expect(recoveredSnapshot.consecutiveFailures == 0)
+    #expect(recoveredSnapshot.lastSuccessAt != nil)
+    #expect(recoveredSnapshot.lastAcquisitionDurationMs != nil)
+
+    // Manual refresh is skipped while Low Power Mode is active.
+    policy.updateLowPowerMode(true)
+    #expect(policy.manualRefresh() == false)
+    #expect(controller.state == .disabled)
+    policy.stop()
+}
+
+@Test @MainActor
+func diagnosticsSnapshotCapturesStructuredNSErrorDetail() async throws {
+    let underlying = NSError(domain: "com.apple.xpc", code: 4099, userInfo: [NSLocalizedDescriptionKey: "Connection invalidated"])
+    let rootError = NSError(
+        domain: "com.apple.wallpaper",
+        code: 7,
+        userInfo: [
+            NSLocalizedDescriptionKey: "Assertion rejected",
+            NSUnderlyingErrorKey: underlying,
+        ]
+    )
+    let controller = PlaybackController(retryInterval: .seconds(10)) {
+        throw rootError
+    }
+    controller.setEnabled(true)
+    try await waitFor {
+        if case .retrying = controller.state { return true }
+        return false
+    }
+    let detail = controller.diagnosticsSnapshot.lastErrorDetail ?? ""
+    #expect(detail.contains("domain=com.apple.wallpaper"))
+    #expect(detail.contains("code=7"))
+    #expect(detail.contains("domain=com.apple.xpc"))
+    #expect(detail.contains("code=4099"))
+    controller.setEnabled(false)
 }

@@ -46,11 +46,48 @@ enum NativeWallpaperError: NonRetryablePlaybackError, Equatable, CustomStringCon
     }
 }
 
+public struct WallpaperInterfaceStatus: Equatable, Sendable {
+    public static let defaultFrameworkPath = "/System/Library/PrivateFrameworks/Wallpaper.framework/Versions/A/Wallpaper"
+    public static let defaultRequiredSymbols = [
+        "$s9Wallpaper0A25PresentationModeAssertionCN",
+        "$s9Wallpaper0A25PresentationModeAssertionC08takeIdleD0ACXDyYaKFZ",
+        "$s9Wallpaper0A25PresentationModeAssertionC08takeIdleD0ACXDyYaKFZTu",
+    ]
+
+    public let frameworkPath: String
+    public let frameworkLoaded: Bool
+    public let requiredSymbols: [String]
+    public let missingSymbols: [String]
+    public let errorDescription: String?
+
+    public init(
+        frameworkPath: String = WallpaperInterfaceStatus.defaultFrameworkPath,
+        frameworkLoaded: Bool,
+        requiredSymbols: [String] = WallpaperInterfaceStatus.defaultRequiredSymbols,
+        missingSymbols: [String],
+        errorDescription: String? = nil
+    ) {
+        self.frameworkPath = frameworkPath
+        self.frameworkLoaded = frameworkLoaded
+        self.requiredSymbols = requiredSymbols
+        self.missingSymbols = missingSymbols
+        self.errorDescription = errorDescription
+    }
+
+    public var resolvedSymbolCount: Int {
+        max(0, requiredSymbols.count - missingSymbols.count)
+    }
+
+    public var isCompatible: Bool {
+        frameworkLoaded && missingSymbols.isEmpty
+    }
+}
+
 enum WallpaperInterface {
-    static let path = "/System/Library/PrivateFrameworks/Wallpaper.framework/Versions/A/Wallpaper"
+    static let path = WallpaperInterfaceStatus.defaultFrameworkPath
     static let metadataSymbol = "$s9Wallpaper0A25PresentationModeAssertionCN"
     static let methodSymbol = "$s9Wallpaper0A25PresentationModeAssertionC08takeIdleD0ACXDyYaKFZ"
-    static let requiredSymbols = [metadataSymbol, methodSymbol, methodSymbol + "Tu"]
+    static let requiredSymbols = WallpaperInterfaceStatus.defaultRequiredSymbols
 
     static func resolveMetadata(in library: UnsafeMutableRawPointer?,
                                 findSymbol: (UnsafeMutableRawPointer, String) -> UnsafeMutableRawPointer? = { dlsym($0, $1) }) throws -> UnsafeMutableRawPointer {
@@ -61,6 +98,35 @@ enum WallpaperInterface {
             throw NativeWallpaperError.missingSymbols(missing)
         }
         return metadata
+    }
+
+    static func inspect(in library: UnsafeMutableRawPointer?,
+                        findSymbol: (UnsafeMutableRawPointer, String) -> UnsafeMutableRawPointer? = { dlsym($0, $1) }) -> WallpaperInterfaceStatus {
+        do {
+            _ = try resolveMetadata(in: library, findSymbol: findSymbol)
+            return WallpaperInterfaceStatus(frameworkLoaded: true, missingSymbols: [])
+        } catch let error as NativeWallpaperError {
+            switch error {
+            case .missingFramework:
+                return WallpaperInterfaceStatus(
+                    frameworkLoaded: false,
+                    missingSymbols: requiredSymbols,
+                    errorDescription: error.description
+                )
+            case .missingSymbols(let missing):
+                return WallpaperInterfaceStatus(
+                    frameworkLoaded: true,
+                    missingSymbols: missing,
+                    errorDescription: error.description
+                )
+            }
+        } catch {
+            return WallpaperInterfaceStatus(
+                frameworkLoaded: false,
+                missingSymbols: requiredSymbols,
+                errorDescription: String(describing: error)
+            )
+        }
     }
 }
 
@@ -82,6 +148,36 @@ public final class NativeWallpaperSession: PlaybackSession {
         let library = dlopen(WallpaperInterface.path, RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD)
         let metadata = try WallpaperInterface.resolveMetadata(in: library)
         return unsafeBitCast(metadata, to: NativeAssertionFactory.Type.self)
+    }
+
+    /// Inspect interface availability without acquiring a playback assertion.
+    public static func interfaceStatus() -> WallpaperInterfaceStatus {
+        switch nativeClass {
+        case .success:
+            return WallpaperInterfaceStatus(frameworkLoaded: true, missingSymbols: [])
+        case .failure(let error):
+            if let wallpaperError = error as? NativeWallpaperError {
+                switch wallpaperError {
+                case .missingFramework:
+                    return WallpaperInterfaceStatus(
+                        frameworkLoaded: false,
+                        missingSymbols: WallpaperInterface.requiredSymbols,
+                        errorDescription: wallpaperError.description
+                    )
+                case .missingSymbols(let missing):
+                    return WallpaperInterfaceStatus(
+                        frameworkLoaded: true,
+                        missingSymbols: missing,
+                        errorDescription: wallpaperError.description
+                    )
+                }
+            }
+            return WallpaperInterfaceStatus(
+                frameworkLoaded: false,
+                missingSymbols: WallpaperInterface.requiredSymbols,
+                errorDescription: String(describing: error)
+            )
+        }
     }
 
     /// Check interface availability without acquiring a playback assertion.

@@ -115,23 +115,32 @@ extension AppDelegate {
             case .requiresApproval: loginTitle = AppStrings.launchAtLoginRequiresApproval
             default: loginTitle = AppStrings.launchAtLoginDisabled
             }
-            var expectedMenuItems = [AppStrings.version(version), "", AppStrings.openRepository, "", loginTitle]
+            var expectedMenuItems = [
+                AppStrings.version(version),
+                "",
+                AppStrings.openDiagnostics,
+                AppStrings.openRepository,
+                "",
+                loginTitle,
+            ]
             if loginStatus == .requiresApproval { expectedMenuItems.append(AppStrings.loginApprovalOpenSettings) }
             expectedMenuItems.append(contentsOf: ["", AppStrings.quitApp])
-            let separatorOffsets = loginStatus == .requiresApproval ? [1, 3, 6] : [1, 3, 5]
+            let separatorOffsets = loginStatus == .requiresApproval ? [1, 4, 7] : [1, 4, 6]
             guard visibleItems.map(\.title) == expectedMenuItems,
                   visibleItems.enumerated().filter({ $0.element.isSeparatorItem }).map(\.offset) == separatorOffsets,
                   visibleItems.first?.identifier == StatusItemController.MenuItemID.version,
                   visibleItems.first?.isEnabled == false,
                   visibleItems.first?.action == nil,
                   visibleItems.allSatisfy({ $0.state == .off }),
+                  statusItem.menuItem(StatusItemController.MenuItemID.diagnostics)?.isHidden == false,
+                  statusItem.menuItem(StatusItemController.MenuItemID.retryPlayback)?.isHidden == true,
                   statusItem.menuItem(StatusItemController.MenuItemID.copyDiagnostics)?.isHidden == true,
                   statusItem.symbolView.playbackEnabled,
                   !statusItem.symbolView.warningEnabled,
                   !statusItem.symbolView.warningAnimationEnabled,
                   titles.contains(StatusItemController.identifier),
                   let quit = statusItem.menuItem(StatusItemController.MenuItemID.quit) else {
-                throw NSError(domain: "MotionpaperVerification", code: 2, userInfo: [NSLocalizedDescriptionKey: "Expected automatic playback, login/repository/quit actions, and stable CGWindow identity"])
+                throw NSError(domain: "MotionpaperVerification", code: 2, userInfo: [NSLocalizedDescriptionKey: "Expected automatic playback, diagnostics/login/repository/quit actions, and stable CGWindow identity"])
             }
             try verifyApplicationMenu()
             observations["applicationMenuVerified"] = true
@@ -196,10 +205,14 @@ extension AppDelegate {
 
     private func verifyApplicationMenu() throws {
         let originalOpen = statusItem.onOpenRepository
+        let originalOpenDiagnostics = statusItem.onOpenDiagnostics
         let originalCopyDiagnostics = statusItem.onCopyDiagnostics
+        let originalRetryPlayback = statusItem.onRetryPlayback
         defer {
             statusItem.onOpenRepository = originalOpen
+            statusItem.onOpenDiagnostics = originalOpenDiagnostics
             statusItem.onCopyDiagnostics = originalCopyDiagnostics
+            statusItem.onRetryPlayback = originalRetryPlayback
             statusItem.updateRepositoryError(nil)
             statusItem.updateLowPowerMode(false)
             statusItem.update(playback.state)
@@ -224,6 +237,8 @@ extension AppDelegate {
               let approvalItem = statusItem.menuItem(StatusItemController.MenuItemID.loginApproval),
               let repositoryItem = statusItem.menuItem(StatusItemController.MenuItemID.repository),
               let statusRow = statusItem.menuItem(StatusItemController.MenuItemID.playbackStatus),
+              let retryItem = statusItem.menuItem(StatusItemController.MenuItemID.retryPlayback),
+              let openDiagnosticsItem = statusItem.menuItem(StatusItemController.MenuItemID.diagnostics),
               let diagnosticsItem = statusItem.menuItem(StatusItemController.MenuItemID.copyDiagnostics) else {
             try require(false)
             return
@@ -265,8 +280,16 @@ extension AppDelegate {
         statusItem.updateRepositoryError(nil)
         try require(repositoryItem.title == AppStrings.openRepository && repositoryItem.toolTip == nil)
 
+        var diagnosticsOpened = 0
+        statusItem.onOpenDiagnostics = { diagnosticsOpened += 1 }
+        try require(!openDiagnosticsItem.isHidden && openDiagnosticsItem.isEnabled)
+        statusItem.menu.performActionForItem(at: statusItem.menu.index(of: openDiagnosticsItem))
+        try require(diagnosticsOpened == 1)
+
         var diagnosticsCopied = 0
         statusItem.onCopyDiagnostics = { diagnosticsCopied += 1 }
+        var retriesTriggered = 0
+        statusItem.onRetryPlayback = { retriesTriggered += 1 }
 
         let diagnostic = "Native playback acquisition failed"
         let fatalDiagnostic = "Native wallpaper playback is unsupported"
@@ -280,7 +303,9 @@ extension AppDelegate {
             let toolTip = (["Motionpaper"] + (title.map { [$0] } ?? []) + (failure.map { [$0] } ?? [])).joined(separator: "\n")
             guard visibleItems.count > 2,
                   statusRow.isHidden == (title == nil),
+                  retryItem.isHidden == !showsDiagnostics,
                   diagnosticsItem.isHidden == !showsDiagnostics,
+                  !openDiagnosticsItem.isHidden,
                   !statusRow.isEnabled, statusRow.action == nil,
                   statusRow.state == .off, statusRow.title == (title ?? ""), statusRow.toolTip == toolTip,
                   statusItem.symbolView.toolTip == toolTip,
@@ -314,8 +339,24 @@ extension AppDelegate {
                                  failure: longDiagnostic, warning: true, showsDiagnostics: true)
         try requirePlaybackState(.failed(fatalDiagnostic), title: AppStrings.playbackFailed,
                                  failure: fatalDiagnostic, warning: true, showsDiagnostics: true)
+        statusItem.menu.performActionForItem(at: statusItem.menu.index(of: retryItem))
+        try require(retriesTriggered == 1)
         statusItem.menu.performActionForItem(at: statusItem.menu.index(of: diagnosticsItem))
         try require(diagnosticsCopied == 1 && diagnosticsItem.title == AppStrings.diagnosticsCopied)
+
+        // Verify diagnostics report generation and window rendering without leaving a window open.
+        let report = makeDiagnosticsReport()
+        try require(report.checks.count == 6 && report.formattedText.contains("[Health Checks]"))
+        let windowController = DiagnosticsWindowController(
+            reportProvider: { report },
+            onRefreshPlayback: {},
+            onCopyReport: { _ in },
+            onExportReport: { _, _ in },
+            onReportIssue: { _ in },
+            onCheckAction: { _ in }
+        )
+        windowController.refresh()
+        windowController.close()
 
         guard let address = Bundle.main.object(forInfoDictionaryKey: "MotionpaperRepositoryURL") as? String,
               let url = URL(string: address) else {

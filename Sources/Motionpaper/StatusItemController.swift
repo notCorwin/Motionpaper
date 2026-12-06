@@ -10,7 +10,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     enum MenuItemID {
         static let version = NSUserInterfaceItemIdentifier("motionpaper.menu.version")
         static let playbackStatus = NSUserInterfaceItemIdentifier("motionpaper.menu.playbackStatus")
+        static let retryPlayback = NSUserInterfaceItemIdentifier("motionpaper.menu.retryPlayback")
         static let copyDiagnostics = NSUserInterfaceItemIdentifier("motionpaper.menu.copyDiagnostics")
+        static let diagnostics = NSUserInterfaceItemIdentifier("motionpaper.menu.diagnostics")
         static let repository = NSUserInterfaceItemIdentifier("motionpaper.menu.repository")
         static let launchAtLogin = NSUserInterfaceItemIdentifier("motionpaper.menu.launchAtLogin")
         static let loginApproval = NSUserInterfaceItemIdentifier("motionpaper.menu.loginApproval")
@@ -22,7 +24,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     let menu = NSMenu()
     private let versionItem = NSMenuItem(title: "Motionpaper", action: nil, keyEquivalent: "")
     private let playbackStatusItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let retryPlaybackItem = NSMenuItem(title: AppStrings.retryPlayback, action: nil, keyEquivalent: "")
     private let copyDiagnosticsItem = NSMenuItem(title: AppStrings.copyDiagnostics, action: nil, keyEquivalent: "")
+    private let diagnosticsItem = NSMenuItem(title: AppStrings.openDiagnostics, action: nil, keyEquivalent: "")
     private let launchAtLoginItem = NSMenuItem(title: AppStrings.launchAtLoginDisabled, action: nil, keyEquivalent: "")
     private let loginApprovalItem = NSMenuItem(title: AppStrings.loginApprovalOpenSettings, action: nil, keyEquivalent: "")
     private let launchAtLogin = LaunchAtLoginController()
@@ -31,9 +35,16 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private let quitItem = NSMenuItem(title: AppStrings.quitApp, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     private var isLowPowerMode = false
     private var playbackState: PlaybackController.State = .disabled
+    private var diagnosticsCopiedAt: ContinuousClock.Instant?
 
     var onOpenRepository: (@MainActor () -> Void)?
+    var onOpenDiagnostics: (@MainActor () -> Void)?
     var onCopyDiagnostics: (@MainActor () -> Void)?
+    var onRetryPlayback: (@MainActor () -> Void)?
+    var onLaunchAtLoginChanged: (@MainActor (SMAppService.Status, String?) -> Void)?
+
+    var launchAtLoginStatus: SMAppService.Status { launchAtLogin.status }
+    var launchAtLoginFailureMessage: String? { launchAtLogin.failureMessage }
 
     override init() {
         super.init()
@@ -70,6 +81,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         playbackStatusItem.identifier = MenuItemID.playbackStatus
         menu.addItem(playbackStatusItem)
 
+        retryPlaybackItem.identifier = MenuItemID.retryPlayback
+        retryPlaybackItem.target = self
+        retryPlaybackItem.action = #selector(retryPlayback)
+        retryPlaybackItem.isHidden = true
+        menu.addItem(retryPlaybackItem)
+
         copyDiagnosticsItem.identifier = MenuItemID.copyDiagnostics
         copyDiagnosticsItem.target = self
         copyDiagnosticsItem.action = #selector(copyDiagnostics)
@@ -77,6 +94,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.addItem(copyDiagnosticsItem)
 
         menu.addItem(.separator())
+
+        diagnosticsItem.identifier = MenuItemID.diagnostics
+        diagnosticsItem.target = self
+        diagnosticsItem.action = #selector(openDiagnostics)
+        menu.addItem(diagnosticsItem)
 
         repositoryItem.identifier = MenuItemID.repository
         repositoryItem.action = #selector(openRepository)
@@ -112,15 +134,23 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     @objc private func openRepository() { onOpenRepository?() }
+    @objc private func openDiagnostics() { onOpenDiagnostics?() }
+    @objc private func retryPlayback() { onRetryPlayback?() }
     @objc private func openLoginSettings() { SMAppService.openSystemSettingsLoginItems() }
 
     @objc private func copyDiagnostics() {
         onCopyDiagnostics?()
+        diagnosticsCopiedAt = .now
         copyDiagnosticsItem.title = AppStrings.diagnosticsCopied
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        copyDiagnosticsItem.title = AppStrings.copyDiagnostics
+        if let copiedAt = diagnosticsCopiedAt, ContinuousClock.now - copiedAt >= .seconds(5) {
+            diagnosticsCopiedAt = nil
+            copyDiagnosticsItem.title = AppStrings.copyDiagnostics
+        } else if diagnosticsCopiedAt == nil {
+            copyDiagnosticsItem.title = AppStrings.copyDiagnostics
+        }
         updateLaunchAtLogin(launchAtLogin.status)
     }
 
@@ -147,7 +177,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         Task {
             defer {
                 isUpdatingLaunchAtLogin = false
-                updateLaunchAtLogin(launchAtLogin.status)
+                let status = launchAtLogin.status
+                updateLaunchAtLogin(status)
+                onLaunchAtLoginChanged?(status, launchAtLogin.failureMessage)
             }
             try? await launchAtLogin.toggle()
         }
@@ -193,8 +225,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         statusItem.button?.toolTip = toolTip
         statusItem.button?.setAccessibilityLabel(toolTip)
         symbolView.updateToolTip(toolTip)
+        retryPlaybackItem.isHidden = failure == nil
         copyDiagnosticsItem.isHidden = failure == nil
         if failure == nil {
+            diagnosticsCopiedAt = nil
             copyDiagnosticsItem.title = AppStrings.copyDiagnostics
         }
     }

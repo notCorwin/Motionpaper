@@ -29,6 +29,49 @@ public final class PlaybackController {
         case failed(String)
     }
 
+    public struct DiagnosticsSnapshot: Equatable, Sendable {
+        public let state: State
+        public let acquisitionAttempts: Int
+        public let successfulAcquisitions: Int
+        public let failureCount: Int
+        public let consecutiveFailures: Int
+        public let timeoutCount: Int
+        public let lastAttemptAt: Date?
+        public let lastSuccessAt: Date?
+        public let lastFailureAt: Date?
+        public let lastAcquisitionDurationMs: Int?
+        public let lastError: String?
+        public let lastErrorDetail: String?
+
+        public init(
+            state: State,
+            acquisitionAttempts: Int = 0,
+            successfulAcquisitions: Int = 0,
+            failureCount: Int = 0,
+            consecutiveFailures: Int = 0,
+            timeoutCount: Int = 0,
+            lastAttemptAt: Date? = nil,
+            lastSuccessAt: Date? = nil,
+            lastFailureAt: Date? = nil,
+            lastAcquisitionDurationMs: Int? = nil,
+            lastError: String? = nil,
+            lastErrorDetail: String? = nil
+        ) {
+            self.state = state
+            self.acquisitionAttempts = acquisitionAttempts
+            self.successfulAcquisitions = successfulAcquisitions
+            self.failureCount = failureCount
+            self.consecutiveFailures = consecutiveFailures
+            self.timeoutCount = timeoutCount
+            self.lastAttemptAt = lastAttemptAt
+            self.lastSuccessAt = lastSuccessAt
+            self.lastFailureAt = lastFailureAt
+            self.lastAcquisitionDurationMs = lastAcquisitionDurationMs
+            self.lastError = lastError
+            self.lastErrorDetail = lastErrorDetail
+        }
+    }
+
     private enum Activity {
         case acquiring(request: Task<Void, Never>, deadline: Task<Void, Never>)
         case playing(any PlaybackSession)
@@ -53,10 +96,38 @@ public final class PlaybackController {
     }
     public var onStateChange: (@MainActor (State) -> Void)?
 
+    public var diagnosticsSnapshot: DiagnosticsSnapshot {
+        DiagnosticsSnapshot(
+            state: state,
+            acquisitionAttempts: acquisitionAttempts,
+            successfulAcquisitions: successfulAcquisitions,
+            failureCount: failureCount,
+            consecutiveFailures: consecutiveFailures,
+            timeoutCount: timeoutCount,
+            lastAttemptAt: lastAttemptAt,
+            lastSuccessAt: lastSuccessAt,
+            lastFailureAt: lastFailureAt,
+            lastAcquisitionDurationMs: lastAcquisitionDurationMs,
+            lastError: lastError,
+            lastErrorDetail: lastErrorDetail
+        )
+    }
+
     private let acquire: @MainActor () async throws -> any PlaybackSession
     private let acquisitionTimeout: Duration
     private let retryInterval: Duration
     private var activity: Activity?
+    private var acquisitionAttempts = 0
+    private var successfulAcquisitions = 0
+    private var failureCount = 0
+    private var consecutiveFailures = 0
+    private var timeoutCount = 0
+    private var lastAttemptAt: Date?
+    private var lastSuccessAt: Date?
+    private var lastFailureAt: Date?
+    private var lastAcquisitionDurationMs: Int?
+    private var lastError: String?
+    private var lastErrorDetail: String?
 
     public init(acquisitionTimeout: Duration = .seconds(10),
                 retryInterval: Duration = .seconds(3),
@@ -87,6 +158,15 @@ public final class PlaybackController {
         }
     }
 
+    /// Immediately attempts a fresh playback assertion, including after a permanent failure.
+    /// No-ops if playback is disabled or an acquisition is already in flight.
+    public func retryNow() {
+        switch activity {
+        case .playing, .waitingToRetry, .failed: startAcquisition()
+        default: break
+        }
+    }
+
     private func startAcquisition() {
         let previous = activity
         // Native acquisition can ignore cancellation or never resume, so its
@@ -100,28 +180,47 @@ public final class PlaybackController {
                 zhHans: "开始播放超时。",
                 en: "Timed out starting wallpaper playback."
             )
+            self.failureCount += 1
+            self.consecutiveFailures += 1
+            self.timeoutCount += 1
+            self.lastFailureAt = Date()
+            self.lastError = message
+            self.lastErrorDetail = "Acquisition timed out after \(Self.formatDuration(acquisitionTimeout))"
             self.scheduleRetry(message, cancelling: request)
         }
         let request = Task { @MainActor [weak self, acquire] in
-            guard self != nil, !Task.isCancelled else {
+            guard let self, !Task.isCancelled else {
                 deadline.cancel()
                 return
             }
+            self.acquisitionAttempts += 1
+            self.lastAttemptAt = Date()
+            let startedAt = ContinuousClock.now
             let result: Result<any PlaybackSession, any Error>
             do { result = .success(try await acquire()) }
             catch { result = .failure(error) }
             deadline.cancel()
-            guard let self, !Task.isCancelled else {
+            guard !Task.isCancelled else {
                 if case .success(let session) = result { session.release() }
                 return
             }
+            let elapsed = startedAt.duration(to: .now)
             switch result {
             case .success(let session):
+                self.successfulAcquisitions += 1
+                self.consecutiveFailures = 0
+                self.lastSuccessAt = Date()
+                self.lastAcquisitionDurationMs = Self.milliseconds(from: elapsed)
                 self.activity = .playing(session)
                 self.state = .enabled
             case .failure(let error):
                 let message = String(describing: error)
                 guard !Task.isCancelled else { return }
+                self.failureCount += 1
+                self.consecutiveFailures += 1
+                self.lastFailureAt = Date()
+                self.lastError = message
+                self.lastErrorDetail = Self.detailedErrorDescription(error)
                 if error is any NonRetryablePlaybackError {
                     self.activity = .failed
                     self.state = .failed(message)
@@ -150,5 +249,48 @@ public final class PlaybackController {
         request?.cancel()
         guard !retry.isCancelled else { return }
         state = .retrying(message)
+    }
+
+    private static func milliseconds(from duration: Duration) -> Int {
+        let components = duration.components
+        let ms = components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000
+        return max(0, Int(clamping: ms))
+    }
+
+    private static func formatDuration(_ duration: Duration) -> String {
+        let ms = milliseconds(from: duration)
+        if ms % 1_000 == 0 {
+            return "\(ms / 1_000)s"
+        }
+        return "\(ms)ms"
+    }
+
+    private static func detailedErrorDescription(_ error: any Error) -> String? {
+        let nsError = error as NSError
+        let described = String(describing: error)
+        let underlying = formatUnderlyingError(nsError.userInfo[NSUnderlyingErrorKey] as? NSError, depth: 0)
+        let hasExtraInfo = underlying != nil
+            || (nsError.localizedDescription != described && !nsError.localizedDescription.isEmpty)
+        guard hasExtraInfo else { return nil }
+        var parts = ["domain=\(nsError.domain)", "code=\(nsError.code)"]
+        if !nsError.localizedDescription.isEmpty && nsError.localizedDescription != described {
+            parts.append("description=\(nsError.localizedDescription)")
+        }
+        if let underlying {
+            parts.append("underlying=(\(underlying))")
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    private static func formatUnderlyingError(_ error: NSError?, depth: Int) -> String? {
+        guard let error, depth < 3 else { return nil }
+        var parts = ["domain=\(error.domain)", "code=\(error.code)"]
+        if !error.localizedDescription.isEmpty {
+            parts.append("description=\(error.localizedDescription)")
+        }
+        if let nested = formatUnderlyingError(error.userInfo[NSUnderlyingErrorKey] as? NSError, depth: depth + 1) {
+            parts.append("underlying=(\(nested))")
+        }
+        return parts.joined(separator: ", ")
     }
 }
