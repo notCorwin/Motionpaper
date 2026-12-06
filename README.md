@@ -1,6 +1,6 @@
 # Motionpaper
 
-[下载最新版](https://github.com/notCorwin/Motionpaper/releases/latest) · [反馈问题](https://github.com/notCorwin/Motionpaper/issues) · [English](README.en.md)
+[下载最新版](https://github.com/notCorwin/Motionpaper/releases/latest) · [反馈问题](https://github.com/notCorwin/Motionpaper/issues)
 
 Motionpaper 让 macOS 在解锁后，也能播放动态墙纸。
 
@@ -9,8 +9,7 @@ https://github.com/user-attachments/assets/a7f37a3f-f820-462d-8bcb-70760ef02e4a
 ## 主要特性
 
 - 启动后自动播放系统当前选中的动态墙纸，仅常驻菜单栏、无主窗口、不占程序坞
-- 自动感知**低电量模式**与**系统休眠唤醒**
-- 支持简体中文与英文界面，跟随系统语言自动切换
+- **低电量模式** 或 **系统休眠** 时，自动暂停延时墙纸播放
 - 播放异常时，可从菜单栏一键复制诊断信息，方便反馈问题
 
 ## 无法打开？
