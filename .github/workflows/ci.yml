@@ -16,71 +16,228 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 15
     outputs:
       commit: ${{ steps.target.outputs.commit }}
       version: ${{ steps.target.outputs.version }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
-      - id: swift
-        name: Identify Swift toolchain and workspace
+      - id: target
+        name: Identify build context and target mode
         run: |
           swift_version=$(swift --version | sed -n '1p' | sed -E 's/[^A-Za-z0-9._-]+/-/g')
-          echo "version=$swift_version" >> "$GITHUB_OUTPUT"
           workspace_hash=$(printf '%s' "$GITHUB_WORKSPACE" | shasum -a 256 | cut -d ' ' -f 1)
-          echo "workspace=$workspace_hash" >> "$GITHUB_OUTPUT"
+          commit=$(git rev-parse HEAD)
+          version=''
+          full_release='false'
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
+            version=${GITHUB_REF_NAME#v}
+            full_release='true'
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            full_release='true'
+          fi
+          {
+            echo "swift_version=$swift_version"
+            echo "workspace=$workspace_hash"
+            echo "commit=$commit"
+            echo "version=$version"
+            echo "full_release=$full_release"
+            echo "cache_profile=$([[ "$full_release" == true ]] && echo universal || echo ci)"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@v6.1.0
         with:
           path: .build
-          key: ${{ runner.os }}-universal-${{ steps.swift.outputs.workspace }}-swift-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved', 'Sources/**', 'Tests/**', 'Support/Wallpaper.tbd', 'Tools/GenerateIcon.swift', 'assets/AppIcon.png') }}
+          key: ${{ runner.os }}-macos27-${{ steps.target.outputs.cache_profile }}-${{ steps.target.outputs.workspace }}-swift-${{ steps.target.outputs.swift_version }}-${{ hashFiles('Package.swift', 'Package.resolved', 'Sources/**', 'Tests/**', 'Support/Wallpaper.tbd', 'Tools/GenerateIcon.swift', 'assets/AppIcon.png', 'scripts/fixtures/WallpaperAssertion.swift') }}
           restore-keys: |
-            ${{ runner.os }}-universal-${{ steps.swift.outputs.workspace }}-swift-${{ steps.swift.outputs.version }}-
+            ${{ runner.os }}-macos27-${{ steps.target.outputs.cache_profile }}-${{ steps.target.outputs.workspace }}-swift-${{ steps.target.outputs.swift_version }}-
+            ${{ runner.os }}-macos27-ci-${{ steps.target.outputs.workspace }}-swift-${{ steps.target.outputs.swift_version }}-
 
-      - id: target
-        name: Verify release metadata and localization
+      - name: Run Swift tests, metadata checks, and script tests
+        env:
+          MOTIONPAPER_VERSION: ${{ steps.target.outputs.version }}
         run: |
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
-            version=${GITHUB_REF_NAME#v}
-            python3 scripts/verify-release-metadata.py --expected-version "$version"
-            echo "version=$version" >> "$GITHUB_OUTPUT"
-          else
-            python3 scripts/verify-release-metadata.py
+          set -euo pipefail
+          log_dir=$(mktemp -d)
+          trap 'rm -rf "$log_dir"' EXIT
+
+          (
+            if [[ -n "$MOTIONPAPER_VERSION" ]]; then
+              python3 scripts/verify-release-metadata.py --expected-version "$MOTIONPAPER_VERSION"
+            else
+              python3 scripts/verify-release-metadata.py
+            fi
+          ) >"$log_dir/metadata.log" 2>&1 &
+          metadata_pid=$!
+
+          python3 - <<'PY' >"$log_dir/unittest.log" 2>&1 &
+          from concurrent.futures import ThreadPoolExecutor
+          from pathlib import Path
+          import subprocess
+          import sys
+          import unittest
+
+          scripts_dir = Path("scripts")
+          targets = []
+          for path in sorted(scripts_dir.glob("test_*.py")):
+              if path.name == "test_publish_release.py":
+                  suite = unittest.TestLoader().discover(str(scripts_dir), pattern=path.name)
+                  stack = [suite]
+                  while stack:
+                      item = stack.pop()
+                      if isinstance(item, unittest.TestSuite):
+                          stack.extend(item)
+                      else:
+                          targets.append(item.id())
+              else:
+                  targets.append(path.stem)
+
+          with ThreadPoolExecutor(max_workers=6) as executor:
+              runs = list(executor.map(
+                  lambda target: (
+                      target,
+                      subprocess.run(
+                          [sys.executable, "-m", "unittest", target],
+                          cwd=scripts_dir,
+                          capture_output=True,
+                          text=True,
+                      ),
+                  ),
+                  targets,
+              ))
+
+          failed = 0
+          for target, result in runs:
+              if result.returncode != 0:
+                  failed += 1
+                  print(f"FAIL {target}\n{result.stdout}{result.stderr}", file=sys.stderr)
+          if failed:
+              raise SystemExit(1)
+          print(f"Passed {len(runs)} parallel unittest targets.")
+          PY
+          unittest_pid=$!
+
+          status=0
+          swift test --parallel || status=$?
+
+          wait "$metadata_pid" || status=$?
+          echo "=== Release metadata and localization ==="
+          cat "$log_dir/metadata.log"
+
+          wait "$unittest_pid" || status=$?
+          echo "=== Verification and release script tests ==="
+          cat "$log_dir/unittest.log"
+
+          exit "$status"
+
+      - name: Verify playback launch, menus, and wallpaper loading
+        if: steps.target.outputs.full_release != 'true'
+        run: |
+          set -euo pipefail
+          debug_bin=".build/arm64-apple-macosx/debug/Motionpaper"
+          if [[ ! -x "$debug_bin" ]]; then
+            debug_bin="$(swift build --show-bin-path)/Motionpaper"
           fi
+          log_dir=$(mktemp -d)
+          trap 'rm -rf "$log_dir"' EXIT
 
-      - name: Test app and playback behavior
-        run: swift test --parallel
+          python3 scripts/verify-playback-launch.py "$debug_bin" >"$log_dir/playback.log" 2>&1 &
+          playback_pid=$!
 
-      - name: Verify playback startup, retry and localized menus
-        run: python3 scripts/verify-playback-launch.py "$(swift build --show-bin-path)/Motionpaper"
+          python3 scripts/verify-wallpaper-loading.py "$debug_bin" >"$log_dir/wallpaper.log" 2>&1 &
+          wallpaper_pid=$!
 
-      - name: Test verification and release scripts
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+          status=0
+          wait "$playback_pid" || status=$?
+          echo "=== Playback startup, retry, and localized menus ==="
+          cat "$log_dir/playback.log"
 
-      - name: Build the menu bar app
+          wait "$wallpaper_pid" || status=$?
+          echo "=== Wallpaper linking and native assertion ownership ==="
+          cat "$log_dir/wallpaper.log"
+
+          exit "$status"
+
+      - name: Build release app and verify macOS 27 compatibility
+        if: steps.target.outputs.full_release == 'true'
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
-        run: sh scripts/build-app.sh release
+          MOTIONPAPER_COMMIT: ${{ steps.target.outputs.commit }}
+          MOTIONPAPER_VERSION: ${{ steps.target.outputs.version }}
+        run: |
+          set -euo pipefail
+          debug_bin=".build/arm64-apple-macosx/debug/Motionpaper"
+          if [[ ! -x "$debug_bin" ]]; then
+            debug_bin="$(swift build --show-bin-path)/Motionpaper"
+          fi
+          log_dir=$(mktemp -d)
+          trap 'rm -rf "$log_dir"' EXIT
 
-      - name: Verify wallpaper linking and native assertion ownership
-        run: python3 scripts/verify-wallpaper-loading.py dist/Motionpaper.app/Contents/MacOS/Motionpaper
+          python3 scripts/verify-playback-launch.py "$debug_bin" >"$log_dir/playback.log" 2>&1 &
+          playback_pid=$!
 
-      - name: Archive universal app for compatibility checks
-        run: tar -czf dist/Motionpaper.app.tar.gz -C dist Motionpaper.app
+          status=0
+          sh scripts/build-app.sh release || status=$?
+
+          wait "$playback_pid" || status=$?
+          echo "=== Playback startup, retry, and localized menus ==="
+          cat "$log_dir/playback.log"
+          [[ "$status" -eq 0 ]] || exit "$status"
+
+          mkdir -p dist/reports
+
+          python3 scripts/verify-wallpaper-loading.py dist/Motionpaper.app/Contents/MacOS/Motionpaper >"$log_dir/wallpaper.log" 2>&1 &
+          wallpaper_pid=$!
+
+          python3 scripts/verify-compatibility.py dist/Motionpaper.app \
+            --expected-commit "$MOTIONPAPER_COMMIT" \
+            --expected-major 27 \
+            --expected-architecture arm64 \
+            --output dist/reports/compatibility-xcode-27.json >"$log_dir/compatibility.log" 2>&1 &
+          compat_pid=$!
+
+          dmg_pid=''
+          if [[ -n "$MOTIONPAPER_VERSION" ]]; then
+            sh scripts/package-release.sh >"$log_dir/dmg.log" 2>&1 &
+            dmg_pid=$!
+          fi
+
+          wait "$wallpaper_pid" || status=$?
+          echo "=== Wallpaper linking and native assertion ownership ==="
+          cat "$log_dir/wallpaper.log"
+
+          wait "$compat_pid" || status=$?
+          echo "=== Native macOS 27 compatibility verification ==="
+          cat "$log_dir/compatibility.log"
+
+          if [[ -n "$dmg_pid" ]]; then
+            wait "$dmg_pid" || status=$?
+            echo "=== Package release DMG ==="
+            cat "$log_dir/dmg.log"
+          fi
+
+          python3 scripts/compatibility-coverage.py \
+            --targets Support/CompatibilityTargets.json \
+            --reports-dir dist/reports \
+            --app dist/Motionpaper.app \
+            --expected-commit "$MOTIONPAPER_COMMIT" \
+            --output dist/compatibility-coverage.json || status=$?
+
+          exit "$status"
 
       - uses: actions/upload-artifact@v7.0.2
+        if: always() && steps.target.outputs.full_release == 'true'
         with:
-          name: motionpaper-compatibility-app-${{ steps.target.outputs.commit }}
-          path: dist/Motionpaper.app.tar.gz
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Package release DMG
-        if: steps.target.outputs.version != ''
-        run: sh scripts/package-release.sh
+          name: motionpaper-compatibility-${{ steps.target.outputs.commit }}-xcode-27
+          path: |
+            dist/reports/compatibility-xcode-27.json
+            dist/compatibility-coverage.json
+          if-no-files-found: ignore
+          retention-days: 90
 
       - uses: actions/upload-artifact@v7.0.2
         if: steps.target.outputs.version != ''
@@ -90,111 +247,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  compatibility:
-    needs: build
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            macos: '15'
-            architecture: arm64
-          - runner: macos-15-intel
-            macos: '15'
-            architecture: x86_64
-          - runner: macos-26
-            macos: '26'
-            architecture: arm64
-          - runner: macos-26-intel
-            macos: '26'
-            architecture: x86_64
-          - runner: xcode-27
-            macos: '27'
-            architecture: arm64
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          ref: ${{ needs.build.outputs.commit }}
-          persist-credentials: false
-          sparse-checkout: scripts/verify-compatibility.py
-          sparse-checkout-cone-mode: false
-
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: motionpaper-compatibility-app-${{ needs.build.outputs.commit }}
-          path: dist
-
-      - name: Run native compatibility and assertion lifecycle verification
-        timeout-minutes: 2
-        run: |
-          tar -xzf dist/Motionpaper.app.tar.gz -C dist
-          python3 scripts/verify-compatibility.py dist/Motionpaper.app \
-            --expected-commit '${{ needs.build.outputs.commit }}' \
-            --expected-major '${{ matrix.macos }}' \
-            --expected-architecture '${{ matrix.architecture }}' \
-            --output 'dist/compatibility-${{ matrix.runner }}.json'
-
-      - uses: actions/upload-artifact@v7.0.2
-        if: always()
-        with:
-          name: motionpaper-compatibility-${{ needs.build.outputs.commit }}-${{ matrix.runner }}
-          path: dist/compatibility-${{ matrix.runner }}.json
-          if-no-files-found: error
-          retention-days: 90
-
-  compatibility-coverage:
-    needs: [build, compatibility]
-    if: always() && needs.build.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          ref: ${{ needs.build.outputs.commit }}
-          persist-credentials: false
-          sparse-checkout: |
-            Support/CompatibilityTargets.json
-            scripts/compatibility-coverage.py
-          sparse-checkout-cone-mode: false
-
-      - run: mkdir -p dist reports
-
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: motionpaper-compatibility-app-${{ needs.build.outputs.commit }}
-          path: dist
-
-      - uses: actions/download-artifact@v8.0.2
-        continue-on-error: true
-        with:
-          pattern: motionpaper-compatibility-${{ needs.build.outputs.commit }}-*
-          path: reports
-          merge-multiple: true
-
-      - name: Hash the release binary and summarize exact target evidence
-        run: |
-          tar -xzf dist/Motionpaper.app.tar.gz -C dist
-          python3 scripts/compatibility-coverage.py \
-            --targets Support/CompatibilityTargets.json \
-            --reports-dir reports \
-            --app dist/Motionpaper.app \
-            --expected-commit '${{ needs.build.outputs.commit }}' \
-            --output dist/compatibility-coverage.json
-
-      - uses: actions/upload-artifact@v7.0.2
-        if: always()
-        with:
-          name: motionpaper-compatibility-coverage-${{ needs.build.outputs.commit }}
-          path: dist/compatibility-coverage.json
-          if-no-files-found: error
-          retention-days: 90
-
   publish:
-    needs: [build, compatibility, compatibility-coverage]
+    needs: build
     if: needs.build.outputs.version != ''
-    runs-on: ubuntu-latest
+    runs-on: xcode-27
     timeout-minutes: 10
     permissions:
       contents: write

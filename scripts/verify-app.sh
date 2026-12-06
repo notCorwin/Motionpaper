@@ -4,8 +4,8 @@ set -eu
 motionpaper_app=${1:-dist/Motionpaper.app}
 motionpaper_executable="$motionpaper_app/Contents/MacOS/Motionpaper"
 
-[ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$motionpaper_app/Contents/Info.plist")" = "15.0" ] || {
-    echo "error: the app bundle must support macOS 15.0" >&2
+[ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$motionpaper_app/Contents/Info.plist")" = "14.0" ] || {
+    echo "error: the app bundle must support macOS 14.0" >&2
     exit 1
 }
 
@@ -55,8 +55,8 @@ done
 xcrun lipo "$motionpaper_executable" -verify_arch arm64 x86_64
 for motionpaper_arch in arm64 x86_64; do
     if ! xcrun vtool -show-build -arch "$motionpaper_arch" "$motionpaper_executable" |
-        awk '$1 == "platform" && $2 == "MACOS" { macos = 1 } $1 == "minos" { minos = $2 } END { exit !(macos && minos == "15.0") }'; then
-        echo "error: $motionpaper_executable ($motionpaper_arch) must target macOS 15.0" >&2
+        awk '$1 == "platform" && $2 == "MACOS" { macos = 1 } $1 == "minos" { minos = $2 } END { exit !(macos && minos == "14.0") }'; then
+        echo "error: $motionpaper_executable ($motionpaper_arch) must target macOS 14.0" >&2
         exit 1
     fi
     if ! xcrun otool -l -arch "$motionpaper_arch" "$motionpaper_executable" |

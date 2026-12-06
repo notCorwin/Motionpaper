@@ -1,6 +1,7 @@
 """End-to-end publisher contract tests; all GitHub operations use a local mock."""
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ DATE = "2026-01-02T03:04:05Z"
 
 MOCK_GH = r'''#!/usr/bin/env python3
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -201,18 +203,28 @@ class PublishReleaseTests(unittest.TestCase):
         gh.chmod(0o755)
         self.state_path = self.root / "state.json"
 
-    def publish(self, state, commit, version="1.2.3", content=b"new package"):
+    def publish_in(self, root, state, commit, version="1.2.3", content=b"new package"):
+        (root / "dist").mkdir(exist_ok=True)
+        (root / "bin").mkdir(exist_ok=True)
+        gh = root / "bin" / "gh"
+        if not gh.exists():
+            gh.write_text(MOCK_GH, encoding="utf-8")
+            gh.chmod(0o755)
+        state_path = root / "state.json"
         name = f"Motionpaper-v{version}.dmg"
-        (self.root / "dist" / name).write_bytes(content)
-        self.state_path.write_text(json.dumps(state), encoding="utf-8")
+        (root / "dist" / name).write_bytes(content)
+        state_path.write_text(json.dumps(state), encoding="utf-8")
         env = os.environ.copy()
-        env.update({"PATH": f"{self.root / 'bin'}:{env['PATH']}", "MOCK_GH_STATE": str(self.state_path),
+        env.update({"PATH": f"{root / 'bin'}:{env['PATH']}", "MOCK_GH_STATE": str(state_path),
                     "GH_TOKEN": "mock", "GITHUB_REPOSITORY": REPOSITORY, "RELEASE_COMMIT": commit,
                     "MOTIONPAPER_VERSION": version,
                     "PYTHONDONTWRITEBYTECODE": "1"})
-        result = subprocess.run(["bash", str(PUBLISHER)], cwd=self.root, env=env, text=True, capture_output=True)
-        state = json.loads(self.state_path.read_text())
+        result = subprocess.run(["bash", str(PUBLISHER)], cwd=root, env=env, text=True, capture_output=True)
+        state = json.loads(state_path.read_text())
         return result, state
+
+    def publish(self, state, commit, version="1.2.3", content=b"new package"):
+        return self.publish_in(self.root, state, commit, version=version, content=content)
 
     def assert_success(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -243,21 +255,30 @@ class PublishReleaseTests(unittest.TestCase):
 
     def test_interrupted_dmg_upload_resumes_from_draft(self):
         commit = "a" * 40
-        for when in ("before", "after"):
-            with self.subTest(when=when):
+
+        def run_case(when):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
                 state = empty_state()
                 state["tags"]["v1.2.3"] = {"type": "commit", "sha": commit}
                 state["upload_fail"] = when
-                result, state = self.publish(state, commit)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertTrue(state["releases"][0]["draft"])
-                self.assertIsNone(state["latest"])
-                offset = len(state["calls"])
-                result, state = self.publish(state, commit, content=b"different retry")
-                self.assert_success(result)
-                self.assertEqual(state["latest"], "v1.2.3")
-                self.assertEqual(len(uploads(state["calls"][offset:])), 0 if when == "after" else 1)
-                package, = state["releases"][0]["assets"]
+                first_result, first_state = self.publish_in(root, state, commit)
+                offset = len(first_state["calls"])
+                second_result, second_state = self.publish_in(root, first_state, commit, content=b"different retry")
+                return when, first_result, first_state, offset, second_result, second_state
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            cases = list(executor.map(run_case, ("before", "after")))
+
+        for when, first_result, first_state, offset, second_result, second_state in cases:
+            with self.subTest(when=when):
+                self.assertNotEqual(first_result.returncode, 0)
+                self.assertTrue(first_state["releases"][0]["draft"])
+                self.assertIsNone(first_state["latest"])
+                self.assert_success(second_result)
+                self.assertEqual(second_state["latest"], "v1.2.3")
+                self.assertEqual(len(uploads(second_state["calls"][offset:])), 0 if when == "after" else 1)
+                package, = second_state["releases"][0]["assets"]
                 expected = b"new package" if when == "after" else b"different retry"
                 self.assertEqual(base64.b64decode(package["content"]), expected)
 
@@ -349,8 +370,9 @@ class PublishReleaseTests(unittest.TestCase):
 
     def test_published_stable_wrong_tag_extra_dmg_and_invalid_url_are_rejected(self):
         commit = "a" * 40
-        for fault in ("tag", "extra", "url", "digest"):
-            with self.subTest(fault=fault):
+
+        def run_case(fault):
+            with tempfile.TemporaryDirectory() as tmp:
                 state = empty_state()
                 stable = released(commit, version="1.2.3")
                 add_release(state, stable)
@@ -359,7 +381,14 @@ class PublishReleaseTests(unittest.TestCase):
                 if fault == "extra": stable["assets"].append(asset("v1.2.3", "extra.dmg"))
                 if fault == "url": stable["assets"][0]["browser_download_url"] = "https://example.com/evil"
                 if fault == "digest": stable["assets"][0]["digest"] = "sha256:" + "A" * 64
-                result, state = self.publish(state, commit)
+                result, final_state = self.publish_in(Path(tmp), state, commit)
+                return fault, result, final_state
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            cases = list(executor.map(run_case, ("tag", "extra", "url", "digest")))
+
+        for fault, result, state in cases:
+            with self.subTest(fault=fault):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertFalse(uploads(state["calls"]))
 

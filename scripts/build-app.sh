@@ -49,13 +49,40 @@ case "$motionpaper_repository" in
 esac
 
 motionpaper_repository_url="https://github.com/$motionpaper_repository"
-swift build -c "$motionpaper_configuration" --arch arm64
-motionpaper_arm64_bin=$(swift build -c "$motionpaper_configuration" --arch arm64 --show-bin-path)
-swift build -c "$motionpaper_configuration" --arch x86_64
-motionpaper_x86_64_bin=$(swift build -c "$motionpaper_configuration" --arch x86_64 --show-bin-path)
+motionpaper_x86_64_scratch="$motionpaper_root/.build/x86_64-scratch"
+mkdir -p .build/icon-tools
+
+swift build -c "$motionpaper_configuration" --arch arm64 &
+motionpaper_arm64_pid=$!
+swift build -c "$motionpaper_configuration" --arch x86_64 --scratch-path "$motionpaper_x86_64_scratch" &
+motionpaper_x86_64_pid=$!
+
+motionpaper_icon_pid=
+if [ ! -f .build/icon-tools/GenerateIcon ] || [ Tools/GenerateIcon.swift -nt .build/icon-tools/GenerateIcon ]; then
+    xcrun swiftc -swift-version 6 Tools/GenerateIcon.swift -o .build/icon-tools/GenerateIcon &
+    motionpaper_icon_pid=$!
+fi
+
+motionpaper_build_status=0
+wait "$motionpaper_arm64_pid" || motionpaper_build_status=$?
+wait "$motionpaper_x86_64_pid" || motionpaper_build_status=$?
+if [ -n "$motionpaper_icon_pid" ]; then
+    wait "$motionpaper_icon_pid" || motionpaper_build_status=$?
+fi
+[ "$motionpaper_build_status" -eq 0 ] || exit "$motionpaper_build_status"
+
+motionpaper_arm64_bin="$motionpaper_root/.build/arm64-apple-macosx/$motionpaper_configuration"
+if [ ! -x "$motionpaper_arm64_bin/Motionpaper" ]; then
+    motionpaper_arm64_bin=$(swift build -c "$motionpaper_configuration" --arch arm64 --show-bin-path)
+fi
+motionpaper_x86_64_bin="$motionpaper_x86_64_scratch/x86_64-apple-macosx/$motionpaper_configuration"
+if [ ! -x "$motionpaper_x86_64_bin/Motionpaper" ]; then
+    motionpaper_x86_64_bin=$(swift build -c "$motionpaper_configuration" --arch x86_64 --scratch-path "$motionpaper_x86_64_scratch" --show-bin-path)
+fi
+
 motionpaper_app="$motionpaper_root/dist/Motionpaper.app"
 rm -rf "$motionpaper_app"
-mkdir -p "$motionpaper_app/Contents/MacOS" "$motionpaper_app/Contents/Resources" .build/icon-tools
+mkdir -p "$motionpaper_app/Contents/MacOS" "$motionpaper_app/Contents/Resources"
 motionpaper_executable="$motionpaper_app/Contents/MacOS/Motionpaper"
 xcrun lipo -create "$motionpaper_arm64_bin/Motionpaper" "$motionpaper_x86_64_bin/Motionpaper" -output "$motionpaper_executable"
 chmod 755 "$motionpaper_executable"
@@ -65,9 +92,6 @@ cp Support/Info.plist "$motionpaper_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :MotionpaperCommit $motionpaper_commit" "$motionpaper_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :MotionpaperRepositoryURL $motionpaper_repository_url" "$motionpaper_app/Contents/Info.plist"
 cp -R Support/Localization/en.lproj Support/Localization/zh-Hans.lproj "$motionpaper_app/Contents/Resources/"
-if [ ! -f .build/icon-tools/GenerateIcon ] || [ Tools/GenerateIcon.swift -nt .build/icon-tools/GenerateIcon ]; then
-    xcrun swiftc -swift-version 6 Tools/GenerateIcon.swift -o .build/icon-tools/GenerateIcon
-fi
 if [ ! -f .build/icon-tools/AppIcon.icns ] || [ ! -f .build/icon-tools/StatusIcon.png ] || \
    [ .build/icon-tools/GenerateIcon -nt .build/icon-tools/AppIcon.icns ] || \
    [ assets/AppIcon.png -nt .build/icon-tools/AppIcon.icns ]; then

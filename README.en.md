@@ -15,7 +15,7 @@ https://github.com/user-attachments/assets/a7f37a3f-f820-462d-8bcb-70760ef02e4a
 
 ## Getting Started
 
-Requires macOS 15 or later (Universal binary for Apple Silicon and Intel Macs). macOS 26 and 27 have not yet been verified on physical hardware.
+Requires macOS 14 or later (Universal binary for Apple Silicon and Intel Macs). macOS 14, 26, and 27 have not yet been verified on physical hardware.
 
 1. Open the [Releases page](https://github.com/notCorwin/Motionpaper/releases/latest) and download the `.dmg` asset
 2. Open the disk image and drag **Motionpaper** into **Applications**. If an older version is installed, quit it from the menu bar before replacing it

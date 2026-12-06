@@ -136,43 +136,50 @@ extension AppDelegate {
             try verifyApplicationMenu()
             observations["applicationMenuVerified"] = true
             try record("enabled")
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             var samples: [[String: Any]] = []
-            for _ in 0..<16 {
+            var ribbonAnimationObserved = reduceMotion
+            for index in 0..<24 {
                 samples.append(["time": Date().timeIntervalSince1970,
                                 "opacity": statusItem.symbolView.currentRibbonOpacity])
-                try await Task.sleep(for: .milliseconds(150))
+                if !ribbonAnimationObserved, index >= 2 {
+                    let opacities = samples.compactMap { $0["opacity"] as? Float }
+                    if let low = opacities.min(), let high = opacities.max(), high - low > 0.1 {
+                        ribbonAnimationObserved = true
+                        break
+                    }
+                } else if reduceMotion, index >= 2 {
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(100))
             }
             observations["animationSamples"] = samples
-            observations["reduceMotion"] = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                let opacities = samples.compactMap { $0["opacity"] as? Float }
-                guard let low = opacities.min(), let high = opacities.max(), high - low > 0.1 else {
-                    throw NSError(domain: "MotionpaperVerification", code: 4,
-                                  userInfo: [NSLocalizedDescriptionKey: "The ribbon playback animation is not running"])
-                }
+            observations["reduceMotion"] = reduceMotion
+            if !ribbonAnimationObserved {
+                throw NSError(domain: "MotionpaperVerification", code: 4,
+                              userInfo: [NSLocalizedDescriptionKey: "The ribbon playback animation is not running"])
             }
             for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
                 statusItem.symbolView.appearance = NSAppearance(named: appearance)
-                try await Task.sleep(for: .milliseconds(200))
+                try await Task.sleep(for: .milliseconds(100))
                 try snapshot("enabled-" + name)
             }
             statusItem.symbolView.appearance = nil
             statusItem.update(.failed("Warning symbol verification"))
             var warningSamples: [[String: Any]] = []
-            for _ in 0..<12 {
-                try await Task.sleep(for: .milliseconds(200))
-                warningSamples.append(["ribbon": statusItem.symbolView.currentRibbonOpacity,
-                                       "warning": statusItem.symbolView.currentWarningOpacity])
+            var showsRibbon = false
+            var showsWarning = false
+            for _ in 0..<25 {
+                try await Task.sleep(for: .milliseconds(100))
+                let ribbon = statusItem.symbolView.currentRibbonOpacity
+                let warning = statusItem.symbolView.currentWarningOpacity
+                warningSamples.append(["ribbon": ribbon, "warning": warning])
+                if ribbon > 0.9 && warning < 0.1 { showsRibbon = true }
+                if warning > 0.9 && ribbon < 0.1 { showsWarning = true }
+                if showsWarning && (reduceMotion || showsRibbon) { break }
             }
             observations["warningSamples"] = warningSamples
-            let showsRibbon = warningSamples.contains {
-                ($0["ribbon"] as? Float ?? 0) > 0.9 && ($0["warning"] as? Float ?? 1) < 0.1
-            }
-            let showsWarning = warningSamples.contains {
-                ($0["warning"] as? Float ?? 0) > 0.9 && ($0["ribbon"] as? Float ?? 1) < 0.1
-            }
-            guard showsWarning,
-                  NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || showsRibbon else {
+            guard showsWarning, reduceMotion || showsRibbon else {
                 throw NSError(domain: "MotionpaperVerification", code: 16,
                               userInfo: [NSLocalizedDescriptionKey: "The warning indicator did not display the expected symbols"])
             }

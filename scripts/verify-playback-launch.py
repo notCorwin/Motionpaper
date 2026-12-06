@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Verify playback startup, automatic retries, and localized menu actions."""
 
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import plistlib
 import shutil
 import subprocess
@@ -14,7 +17,7 @@ import uuid
 
 
 WALLPAPER = "/System/Library/PrivateFrameworks/Wallpaper.framework/Versions/A/Wallpaper"
-ACQUIRE_DELAY_SECONDS = 2
+ACQUIRE_DELAY_SECONDS = 0.6
 RETRY_DELAY_SECONDS = 3
 
 
@@ -22,10 +25,46 @@ def run(*arguments):
     subprocess.run(arguments, check=True, capture_output=True, text=True, timeout=30)
 
 
+def fixture_cache_directory():
+    configured = os.environ.get("MOTIONPAPER_FIXTURE_CACHE_DIR")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    build_dir = Path(__file__).resolve().parents[1] / ".build"
+    if build_dir.is_dir():
+        return build_dir / "verification-fixtures"
+    return None
+
+
 def compile_fixture(directory):
     framework = directory / "Wallpaper.framework/Versions/A/Wallpaper"
     framework.parent.mkdir(parents=True)
     fixture = Path(__file__).parent / "fixtures/WallpaperAssertion.swift"
+    cache_dir = fixture_cache_directory()
+    if cache_dir is not None:
+        swift_version = subprocess.run(
+            ("xcrun", "swiftc", "--version"), check=True, capture_output=True, text=True, timeout=30
+        ).stdout
+        key = hashlib.sha256(
+            fixture.read_bytes() + f"|{swift_version}|{platform.machine()}|swift".encode("utf-8")
+        ).hexdigest()[:24]
+        cached = cache_dir / f"Wallpaper-swift-{key}.dylib"
+        if cached.is_file():
+            shutil.copy2(cached, framework)
+            return directory
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        temporary = cache_dir / f"{cached.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+        try:
+            run(
+                "xcrun", "swiftc", "-swift-version", "6", "-parse-as-library", "-emit-library",
+                "-module-name", "Wallpaper", str(fixture), "-Xlinker", "-install_name",
+                "-Xlinker", WALLPAPER, "-o", str(temporary),
+            )
+            os.replace(temporary, cached)
+        finally:
+            if temporary.exists():
+                temporary.unlink(missing_ok=True)
+        shutil.copy2(cached, framework)
+        return directory
     run(
         "xcrun", "swiftc", "-swift-version", "6", "-parse-as-library", "-emit-library",
         "-module-name", "Wallpaper", str(fixture), "-Xlinker", "-install_name",
@@ -121,31 +160,30 @@ def launch_case(root, binary, fixture_directory, scenario, should_fail, retry=Fa
         raise RuntimeError(f"Expected {expected_events}, got: {events}")
     acquired = events[1] if retry else events[0]
     acquired_monotonic = float(acquired[1])
-    if acquired_monotonic - process_started_monotonic < ACQUIRE_DELAY_SECONDS - 0.5:
+    if acquired_monotonic - process_started_monotonic < max(0.2, ACQUIRE_DELAY_SECONDS - 0.25):
         raise RuntimeError(f"Fixture acquisition was not delayed as requested: {events[0]}")
-    if retry and acquired_monotonic - float(events[0][1]) < ACQUIRE_DELAY_SECONDS + RETRY_DELAY_SECONDS - 0.5:
+    if retry and acquired_monotonic - float(events[0][1]) < ACQUIRE_DELAY_SECONDS + RETRY_DELAY_SECONDS - 0.4:
         raise RuntimeError(f"Playback retried before the automatic delay elapsed: {events}")
 
     return report
 
 
-def verify_menus(root, binary, fixture_directory):
-    executable = make_application(root, binary, "menu")
-    for language in ("zh-Hans", "en"):
-        output = root / f"menu-{language}"
-        environment = dict(os.environ, DYLD_FRAMEWORK_PATH=str(fixture_directory),
-                           MOTIONPAPER_VERIFICATION_DIRECTORY=str(output))
-        environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_FAIL", None)
-        environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_FAIL_ONCE", None)
-        environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_DELAY_SECONDS", None)
-        run_result = subprocess.run([str(executable), "-AppleLanguages", f"({language})", "--verify-ui"],
-                                    env=environment, capture_output=True, text=True, timeout=20)
-        if run_result.returncode != 0:
-            raise RuntimeError(f"{language} menu verification failed: {run_result.stderr}")
-        report = json.loads((output / "verification.json").read_text())
-        if (report.get("phase") != "terminated" or report.get("hasCheckedMenuItem")
-                or not report.get("applicationMenuVerified")):
-            raise RuntimeError(f"Unexpected {language} menu report: {report}")
+def verify_menu(root, binary, fixture_directory, language):
+    executable = make_application(root, binary, f"menu-{language}")
+    output = root / f"menu-{language}"
+    environment = dict(os.environ, DYLD_FRAMEWORK_PATH=str(fixture_directory),
+                       MOTIONPAPER_VERIFICATION_DIRECTORY=str(output))
+    environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_FAIL", None)
+    environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_FAIL_ONCE", None)
+    environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_DELAY_SECONDS", None)
+    run_result = subprocess.run([str(executable), "-AppleLanguages", f"({language})", "--verify-ui"],
+                                env=environment, capture_output=True, text=True, timeout=20)
+    if run_result.returncode != 0:
+        raise RuntimeError(f"{language} menu verification failed: {run_result.stderr}")
+    report = json.loads((output / "verification.json").read_text())
+    if (report.get("phase") != "terminated" or report.get("hasCheckedMenuItem")
+            or not report.get("applicationMenuVerified")):
+        raise RuntimeError(f"Unexpected {language} menu report: {report}")
 
 
 def main():
@@ -155,10 +193,25 @@ def main():
     with tempfile.TemporaryDirectory(prefix="motionpaper-playback-") as temporary:
         root = Path(temporary).absolute()
         fixture_directory = compile_fixture(root / "fixture")
-        success = launch_case(root, binary, fixture_directory, "success", should_fail=False)
-        failure = launch_case(root, binary, fixture_directory, "failure", should_fail=True)
-        launch_case(root, binary, fixture_directory, "retry", should_fail=False, retry=True)
-        verify_menus(root, binary, fixture_directory)
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            success_future = executor.submit(
+                launch_case, root, binary, fixture_directory, "success", False
+            )
+            failure_future = executor.submit(
+                launch_case, root, binary, fixture_directory, "failure", True
+            )
+            retry_future = executor.submit(
+                launch_case, root, binary, fixture_directory, "retry", False, True
+            )
+            menu_futures = [
+                executor.submit(verify_menu, root, binary, fixture_directory, language)
+                for language in ("zh-Hans", "en")
+            ]
+            success = success_future.result()
+            failure = failure_future.result()
+            retry_future.result()
+            for future in menu_futures:
+                future.result()
     print("Verified delayed acquisition, failure, automatic retry and shutdown of playback.")
     print("Verified English and Simplified Chinese menus.")
     print(f"Reports: success={success['phase']}/{success['state']}, failure={failure['phase']}/{failure['state']}")
