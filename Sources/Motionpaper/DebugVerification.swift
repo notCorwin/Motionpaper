@@ -101,6 +101,10 @@ extension AppDelegate {
             let titles = windows.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == ProcessInfo.processInfo.processIdentifier }
                 .compactMap { $0[kCGWindowName as String] as? String }
             observations["windowTitles"] = titles
+            let statusWindowTitleMatches = statusItem.symbolView.window?.title == StatusItemController.identifier
+            // macOS 26+ manages menu bar extras through system-hosted scenes and may omit kCGWindowName for the app PID.
+            let requiresCGWindowTitle = ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 26 || !titles.isEmpty
+            let cgWindowIdentityMatches = !requiresCGWindowTitle || titles.contains(StatusItemController.identifier)
             statusItem.updateLaunchAtLogin(SMAppService.mainApp.status)
             let visibleItems = statusItem.menu.items.filter { !$0.isHidden }
             guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
@@ -138,7 +142,8 @@ extension AppDelegate {
                   statusItem.symbolView.playbackEnabled,
                   !statusItem.symbolView.warningEnabled,
                   !statusItem.symbolView.warningAnimationEnabled,
-                  titles.contains(StatusItemController.identifier),
+                  statusWindowTitleMatches,
+                  cgWindowIdentityMatches,
                   let quit = statusItem.menuItem(StatusItemController.MenuItemID.quit) else {
                 throw NSError(domain: "MotionpaperVerification", code: 2, userInfo: [NSLocalizedDescriptionKey: "Expected automatic playback, diagnostics/login/repository/quit actions, and stable CGWindow identity"])
             }

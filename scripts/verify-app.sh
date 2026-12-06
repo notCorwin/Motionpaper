@@ -52,8 +52,8 @@ done
     echo "error: missing executable: $motionpaper_executable" >&2
     exit 1
 }
-xcrun lipo "$motionpaper_executable" -verify_arch arm64 x86_64
 for motionpaper_arch in arm64 x86_64; do
+    xcrun lipo "$motionpaper_executable" -verify_arch "$motionpaper_arch"
     if ! xcrun vtool -show-build -arch "$motionpaper_arch" "$motionpaper_executable" |
         awk '$1 == "platform" && $2 == "MACOS" { macos = 1 } $1 == "minos" { minos = $2 } END { exit !(macos && minos == "14.0") }'; then
         echo "error: $motionpaper_executable ($motionpaper_arch) must target macOS 14.0" >&2
