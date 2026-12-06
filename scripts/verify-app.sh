@@ -3,7 +3,6 @@ set -eu
 
 motionpaper_app=${1:-dist/Motionpaper.app}
 motionpaper_executable="$motionpaper_app/Contents/MacOS/Motionpaper"
-motionpaper_updater="$motionpaper_app/Contents/Helpers/MotionpaperUpdater"
 
 [ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$motionpaper_app/Contents/Info.plist")" = "15.0" ] || {
     echo "error: the app bundle must support macOS 15.0" >&2
@@ -11,13 +10,10 @@ motionpaper_updater="$motionpaper_app/Contents/Helpers/MotionpaperUpdater"
 }
 
 motionpaper_info="$motionpaper_app/Contents/Info.plist"
-motionpaper_channel=$(/usr/libexec/PlistBuddy -c 'Print :MotionpaperReleaseChannel' "$motionpaper_info")
 motionpaper_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$motionpaper_info")
 motionpaper_bundle_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$motionpaper_info")
 motionpaper_commit=$(/usr/libexec/PlistBuddy -c 'Print :MotionpaperCommit' "$motionpaper_info")
 motionpaper_repository_url=$(/usr/libexec/PlistBuddy -c 'Print :MotionpaperRepositoryURL' "$motionpaper_info")
-motionpaper_update_url=$(/usr/libexec/PlistBuddy -c 'Print :MotionpaperUpdateURL' "$motionpaper_info")
-case "$motionpaper_channel" in stable|autobuild) ;; *) echo "error: invalid MotionpaperReleaseChannel metadata" >&2; exit 1 ;; esac
 [ "$motionpaper_version" = "$motionpaper_bundle_version" ] || {
     echo "error: CFBundleShortVersionString and CFBundleVersion must match" >&2
     exit 1
@@ -42,29 +38,6 @@ case "$motionpaper_repository" in
     */*) ;;
     *) echo "error: invalid MotionpaperRepositoryURL metadata" >&2; exit 1 ;;
 esac
-if [ "$motionpaper_channel" = stable ]; then
-    motionpaper_expected_update_url="https://github.com/$motionpaper_repository/releases/latest/download/update.json"
-else
-    motionpaper_expected_update_url="https://github.com/$motionpaper_repository/releases/download/Autobuild/update.json"
-fi
-[ "$motionpaper_update_url" = "$motionpaper_expected_update_url" ] || {
-    echo "error: MotionpaperUpdateURL does not match the static update feed" >&2
-    exit 1
-}
-motionpaper_update_public_key=$(/usr/libexec/PlistBuddy -c 'Print :MotionpaperUpdatePublicKey' "$motionpaper_info" 2>/dev/null || true)
-if [ -n "$motionpaper_update_public_key" ]; then
-    python3 - "$motionpaper_update_public_key" <<'PY'
-import base64
-import sys
-
-try:
-    raw = base64.b64decode(sys.argv[1].strip(), validate=True)
-except ValueError:
-    raise SystemExit("error: invalid MotionpaperUpdatePublicKey metadata")
-if len(raw) != 32:
-    raise SystemExit("error: MotionpaperUpdatePublicKey must decode to 32 bytes")
-PY
-fi
 
 for motionpaper_locale in en zh-Hans; do
     motionpaper_strings="$motionpaper_app/Contents/Resources/$motionpaper_locale.lproj/Localizable.strings"
@@ -75,22 +48,17 @@ for motionpaper_locale in en zh-Hans; do
     /usr/bin/plutil -lint -s "$motionpaper_strings"
 done
 
-for motionpaper_binary in "$motionpaper_executable" "$motionpaper_updater"; do
-    [ -x "$motionpaper_binary" ] || {
-        echo "error: missing executable: $motionpaper_binary" >&2
-        exit 1
-    }
-    xcrun lipo "$motionpaper_binary" -verify_arch arm64 x86_64
-    for motionpaper_arch in arm64 x86_64; do
-        if ! xcrun vtool -show-build -arch "$motionpaper_arch" "$motionpaper_binary" |
-            awk '$1 == "platform" && $2 == "MACOS" { macos = 1 } $1 == "minos" { minos = $2 } END { exit !(macos && minos == "15.0") }'; then
-            echo "error: $motionpaper_binary ($motionpaper_arch) must target macOS 15.0" >&2
-            exit 1
-        fi
-    done
-done
-
+[ -x "$motionpaper_executable" ] || {
+    echo "error: missing executable: $motionpaper_executable" >&2
+    exit 1
+}
+xcrun lipo "$motionpaper_executable" -verify_arch arm64 x86_64
 for motionpaper_arch in arm64 x86_64; do
+    if ! xcrun vtool -show-build -arch "$motionpaper_arch" "$motionpaper_executable" |
+        awk '$1 == "platform" && $2 == "MACOS" { macos = 1 } $1 == "minos" { minos = $2 } END { exit !(macos && minos == "15.0") }'; then
+        echo "error: $motionpaper_executable ($motionpaper_arch) must target macOS 15.0" >&2
+        exit 1
+    fi
     if ! xcrun otool -l -arch "$motionpaper_arch" "$motionpaper_executable" |
         awk '
             $1 == "cmd" { command = $2 }

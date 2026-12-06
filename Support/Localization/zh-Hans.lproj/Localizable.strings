@@ -1,7 +1,6 @@
 /* Motionpaper — Simplified Chinese */
 
-"app.version.stable" = "Motionpaper %@";
-"app.version.autobuild" = "Motionpaper Autobuild";
+"app.version" = "Motionpaper %@";
 "app.version.commitTooltip" = "当前提交：%@";
 
 "playback.timeout" = "开始播放超时。";
@@ -16,34 +15,6 @@
 
 "diagnostics.copy" = "复制诊断信息";
 "diagnostics.copied" = "已复制诊断信息";
-
-"update.action.check" = "检查更新";
-"update.action.checking" = "正在检查更新…";
-"update.action.upToDate" = "已是最新版本";
-"update.action.installAndRestart" = "更新并重新启动（%@）";
-"update.action.downloading" = "正在下载更新…";
-"update.action.downloadingProgress" = "正在下载更新（%d%%）…";
-"update.action.installing" = "正在安装更新…";
-"update.action.checkFailedRetry" = "检查更新失败，重试";
-"update.action.installFailedRecheck" = "安装更新失败，重新检查";
-"update.action.switchToStable" = "更新到正式版";
-"update.error.unconfigured" = "请使用构建脚本或 GitHub Release 提供的应用。";
-
-"update.error.invalidManifest" = "更新信息无效，请稍后重试。";
-"update.error.invalidSignature" = "更新元数据签名校验失败，已中止更新。";
-"update.error.notFound" = "暂时没有可用的 Release，请稍后重试。";
-"update.error.httpStatus" = "更新服务器返回错误（HTTP %d），请稍后重试。";
-"update.error.checksumMismatch" = "安装镜像校验失败，请重新下载。";
-"update.error.installLocation" = "当前运行位置无法自动更新。请将 Motionpaper 移至可写的 Applications 文件夹后重新打开。";
-"update.error.invalidApplication" = "镜像中的应用无效或与更新版本不一致，原应用未被替换。";
-"update.error.installCommand" = "准备更新失败（%@：%d），请重试。";
-"update.error.installerUnavailable" = "无法启动更新安装器，原应用未被替换，请重试。";
-"update.error.applicationStillRunning" = "Motionpaper 未能及时退出，更新已取消，请重试。";
-"update.error.installationChanged" = "已安装的应用在更新期间发生变化，更新已取消，请重新检查更新。";
-"update.error.rollbackFailed" = "无法恢复旧版本。旧应用保留在 %@，请将其移回原安装位置。";
-"update.error.unsupportedVolume" = "当前磁盘不支持安全替换应用，请将 Motionpaper 移至本机的 Applications 文件夹后重试。";
-"update.error.launchFailed" = "新版本未能完成启动，已尝试恢复并重新打开旧版本。";
-"update.error.installationInProgress" = "Motionpaper 正在安装更新，请稍后重新打开。";
 
 "repository.open" = "打开 GitHub 仓库";
 "repository.openFailedRetry" = "无法打开仓库，重试";

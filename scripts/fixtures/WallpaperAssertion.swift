@@ -49,9 +49,6 @@ private func record(_ event: String) {
     var now = timespec()
     clock_gettime(CLOCK_MONOTONIC, &now)
     let timestamp = Double(now.tv_sec) + Double(now.tv_nsec) / 1_000_000_000
-    var wallTime = timespec()
-    clock_gettime(CLOCK_REALTIME, &wallTime)
-    let unixNanoseconds = Int64(wallTime.tv_sec) * 1_000_000_000 + Int64(wallTime.tv_nsec)
-    let line = "\(event) \(timestamp) \(unixNanoseconds)\n"
+    let line = "\(event) \(timestamp)\n"
     _ = line.withCString { write(descriptor, $0, line.utf8.count) }
 }

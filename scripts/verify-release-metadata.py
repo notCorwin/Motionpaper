@@ -2,7 +2,6 @@
 """Verify release metadata, ReleaseNotes templates, and localization consistency."""
 
 import argparse
-import base64
 import json
 from pathlib import Path
 import plistlib
@@ -78,17 +77,6 @@ def verify_repository(root: Path, expected_version: str | None = None) -> dict:
     localizations = info.get("CFBundleLocalizations")
     if not isinstance(localizations, list) or set(localizations) != {"en", "zh-Hans"}:
         raise MetadataError(f"CFBundleLocalizations must contain en and zh-Hans, got: {localizations!r}")
-
-    public_key = info.get("MotionpaperUpdatePublicKey", "")
-    if not isinstance(public_key, str):
-        raise MetadataError("MotionpaperUpdatePublicKey must be a string")
-    if public_key.strip():
-        try:
-            raw = base64.b64decode(public_key.strip(), validate=True)
-        except ValueError as error:
-            raise MetadataError("MotionpaperUpdatePublicKey is not valid base64") from error
-        if len(raw) != 32:
-            raise MetadataError("MotionpaperUpdatePublicKey must decode to 32 bytes")
 
     release_notes_dir = root / "Support" / "ReleaseNotes"
     template_path = release_notes_dir / "TEMPLATE.md"

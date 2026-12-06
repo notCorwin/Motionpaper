@@ -12,10 +12,8 @@ motionpaper_commit=$(/usr/libexec/PlistBuddy -c 'Print :MotionpaperCommit' "$mot
 case "$motionpaper_commit" in *[!0-9a-f]*|'') echo "error: app bundle has an invalid MotionpaperCommit" >&2; exit 1 ;; esac
 [ "${#motionpaper_commit}" -eq 40 ] || { echo "error: app bundle has an invalid MotionpaperCommit" >&2; exit 1; }
 
-motionpaper_channel=$(/usr/libexec/PlistBuddy -c 'Print :MotionpaperReleaseChannel' "$motionpaper_app/Contents/Info.plist")
 motionpaper_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$motionpaper_app/Contents/Info.plist")
 motionpaper_bundle_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$motionpaper_app/Contents/Info.plist")
-case "$motionpaper_channel" in stable|autobuild) ;; *) echo "error: app bundle has an invalid MotionpaperReleaseChannel" >&2; exit 1 ;; esac
 [ "$motionpaper_version" = "$motionpaper_bundle_version" ] || {
     echo "error: app bundle short version and build version do not match" >&2
     exit 1
@@ -36,12 +34,7 @@ for motionpaper_component in "$motionpaper_major" "$motionpaper_minor" "$motionp
 done
 
 motionpaper_dist="$motionpaper_root/dist"
-if [ "$motionpaper_channel" = stable ]; then
-    motionpaper_dmg="$motionpaper_dist/Motionpaper-v$motionpaper_version.dmg"
-else
-    motionpaper_short_commit=$(printf '%s' "$motionpaper_commit" | cut -c 1-12)
-    motionpaper_dmg="$motionpaper_dist/Motionpaper-$motionpaper_short_commit.dmg"
-fi
+motionpaper_dmg="$motionpaper_dist/Motionpaper-v$motionpaper_version.dmg"
 mkdir -p "$motionpaper_dist"
 motionpaper_stage=$(mktemp -d "$motionpaper_dist/.motionpaper-dmg.XXXXXX")
 trap 'rm -rf "$motionpaper_stage"' EXIT HUP INT TERM

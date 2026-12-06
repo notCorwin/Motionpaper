@@ -1,6 +1,5 @@
 """Contract tests for scripts/verify-release-metadata.py."""
 
-import base64
 import importlib.util
 from pathlib import Path
 import plistlib
@@ -19,7 +18,7 @@ spec.loader.exec_module(metadata)
 class VerifyReleaseMetadataTests(unittest.TestCase):
     def make_repo(self, root: Path, version="1.2.3", bundle_version=None,
                   en_strings='"a" = "A";\n', zh_strings='"a" = "甲";\n',
-                  public_key="", include_notes=True, include_template=True):
+                  include_notes=True, include_template=True):
         support = root / "Support"
         notes = support / "ReleaseNotes"
         en_dir = support / "Localization" / "en.lproj"
@@ -32,7 +31,6 @@ class VerifyReleaseMetadataTests(unittest.TestCase):
                 "CFBundleLocalizations": ["en", "zh-Hans"],
                 "CFBundleShortVersionString": version,
                 "CFBundleVersion": bundle_version or version,
-                "MotionpaperUpdatePublicKey": public_key,
             }, stream)
         if include_template:
             (notes / "TEMPLATE.md").write_text("# Template\n", encoding="utf-8")
@@ -45,7 +43,7 @@ class VerifyReleaseMetadataTests(unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[1]
         summary = metadata.verify_repository(repo_root)
         self.assertEqual(summary["version"], "1.1.0")
-        self.assertGreater(summary["localizationKeys"], 30)
+        self.assertGreater(summary["localizationKeys"], 0)
 
     def test_expected_version_mismatch_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -68,22 +66,12 @@ class VerifyReleaseMetadataTests(unittest.TestCase):
             with self.assertRaisesRegex(metadata.MetadataError, "template"):
                 metadata.verify_repository(root)
 
-    def test_localization_key_mismatch_and_invalid_public_key_are_rejected(self):
+    def test_localization_key_mismatch_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self.make_repo(root, en_strings='"a" = "A";\n"b" = "B";\n', zh_strings='"a" = "甲";\n')
             with self.assertRaisesRegex(metadata.MetadataError, "localization key mismatch"):
                 metadata.verify_repository(root)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            self.make_repo(root, public_key="not-32-bytes")
-            with self.assertRaisesRegex(metadata.MetadataError, "MotionpaperUpdatePublicKey"):
-                metadata.verify_repository(root)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            valid_key = base64.b64encode(b"\x01" * 32).decode("ascii")
-            self.make_repo(root, public_key=valid_key)
-            self.assertEqual(metadata.verify_repository(root)["version"], "1.2.3")
 
 
 if __name__ == "__main__":

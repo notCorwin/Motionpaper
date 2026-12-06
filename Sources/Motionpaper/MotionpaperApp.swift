@@ -3,7 +3,6 @@ import Darwin
 import Dispatch
 import OSLog
 import PlaybackCore
-import UpdateCore
 import WallpaperCore
 
 @MainActor
@@ -18,27 +17,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }()
     lazy var playbackPolicy = PlaybackPolicyController(playback: playback)
     let statusItem = StatusItemController()
-    let updates = UpdateController()
     private let logger = Logger(subsystem: "local.motionpaper.app", category: "playback")
-    private var termination: Task<Void, Never>?
     private var powerObserver: (any NSObjectProtocol)?
     private var workspaceObservers: [any NSObjectProtocol] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        #if DEBUG
-        if CommandLine.arguments.contains("--verify-update-termination") {
-            verifyUpdateTermination()
-            return
-        }
-        #endif
-        statusItem.onCheckForUpdates = { [weak self] in self?.updates.checkForUpdates() }
-        statusItem.onInstallUpdate = { [weak self] in self?.updates.installAvailableUpdate() }
-        statusItem.onInstallStableRelease = { [weak self] in self?.updates.installStableRelease() }
         statusItem.onOpenRepository = { [weak self] in self?.openRepository() }
         statusItem.onCopyDiagnostics = { [weak self] in self?.copyDiagnostics() }
-        statusItem.onMenuWillOpen = { [weak self] in self?.updates.menuWillOpen() }
-        updates.onStateChange = { [weak self] state in self?.statusItem.update(state) }
-        updates.onStableReleaseChange = { [weak self] manifest in self?.statusItem.updateStableRelease(manifest) }
         playbackPolicy.onLowPowerModeChange = { [weak self] enabled in
             guard let self else { return }
             self.statusItem.updateLowPowerMode(enabled)
@@ -48,35 +33,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.statusItem.update(state)
             self.logger.info("Playback state: \(String(describing: state), privacy: .public)")
-            if state == .enabled { self.confirmUpdateLaunch() }
         }
 
         #if DEBUG
         if CommandLine.arguments.contains("--preview-warning")
-            || CommandLine.arguments.contains("--verify-update-launch")
+            || CommandLine.arguments.contains("--verify-playback-launch")
             || CommandLine.arguments.contains("--verify-ui") {
             playbackPolicy.start(isLowPowerMode: false)
-        } else {
-            installSystemObservers()
-            playbackPolicy.start(isLowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled)
+            if CommandLine.arguments.contains("--verify-playback-launch") {
+                Task { await verifyPlaybackLaunch() }
+            } else if CommandLine.arguments.contains("--verify-ui") {
+                Task { await verifyUI() }
+            }
+            return
         }
-        #else
+        #endif
         installSystemObservers()
         playbackPolicy.start(isLowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled)
-        #endif
-
-        #if DEBUG
-        if CommandLine.arguments.contains("--preview-warning") { return }
-        if CommandLine.arguments.contains("--verify-update-launch") {
-            Task { await verifyUpdateLaunch() }
-            return
-        }
-        if CommandLine.arguments.contains("--verify-ui") {
-            Task { await verifyUI() }
-            return
-        }
-        #endif
-        updates.start()
     }
 
     private func installSystemObservers() {
@@ -113,16 +86,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         workspaceObservers.removeAll()
     }
 
-    private func confirmUpdateLaunch() {
-        guard let commit = Bundle.main.object(forInfoDictionaryKey: "MotionpaperCommit") as? String else { return }
-        do {
-            try PreparedUpdate.confirmLaunch(arguments: CommandLine.arguments, application: Bundle.main.bundleURL,
-                                             commit: commit, pid: ProcessInfo.processInfo.processIdentifier)
-        } catch {
-            logger.error("Update launch confirmation failed: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
     private func openRepository() {
         if let address = Bundle.main.object(forInfoDictionaryKey: "MotionpaperRepositoryURL") as? String,
            let url = URL(string: address), NSWorkspace.shared.open(url) {
@@ -135,29 +98,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func copyDiagnostics() {
         let report = DiagnosticsReport.current(
             isLowPowerMode: playbackPolicy.isLowPowerMode,
-            playbackState: playback.state,
-            updateState: updates.state
+            playbackState: playback.state
         )
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(report.formattedText, forType: .string)
-    }
-
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if termination != nil { return .terminateLater }
-        guard let cleanup = updates.stop() else { return .terminateNow }
-        termination = Task {
-            await cleanup.value
-            sender.reply(toApplicationShouldTerminate: true)
-        }
-        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         removeSystemObservers()
         playbackPolicy.stop()
         #if DEBUG
-        if CommandLine.arguments.contains("--verify-ui") || CommandLine.arguments.contains("--verify-update-termination")
-            || CommandLine.arguments.contains("--verify-update-launch") {
+        if CommandLine.arguments.contains("--verify-ui") || CommandLine.arguments.contains("--verify-playback-launch") {
             verifyTermination()
         }
         #endif
@@ -179,21 +130,12 @@ enum MotionpaperApp {
             dispatchMain()
         }
         let application = NSApplication.shared
-        #if DEBUG
-        let verifyingTermination = CommandLine.arguments.contains("--verify-update-termination")
-        #else
-        let verifyingTermination = false
-        #endif
-        if !verifyingTermination, let identifier = Bundle.main.bundleIdentifier,
+        if let identifier = Bundle.main.bundleIdentifier,
            NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
             .contains(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) {
             return
         }
-        if !verifyingTermination, !CommandLine.arguments.contains("--complete-update"),
-           (try? UpdateInstaller.installationInProgress(application: Bundle.main.bundleURL)) == true {
-            return
-        }
-        application.setActivationPolicy(verifyingTermination ? .prohibited : .accessory)
+        application.setActivationPolicy(.accessory)
         let delegate = AppDelegate()
         application.delegate = delegate
         withExtendedLifetime(delegate) { application.run() }

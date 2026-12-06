@@ -9,12 +9,8 @@ enum AppStrings {
         return prefersChinese ? zhHans : en
     }
 
-    static func versionStable(_ version: String) -> String {
-        String(format: string("app.version.stable", zhHans: "Motionpaper %@", en: "Motionpaper %@"), version)
-    }
-
-    static var versionAutobuild: String {
-        string("app.version.autobuild", zhHans: "Motionpaper Autobuild", en: "Motionpaper Autobuild")
+    static func version(_ version: String) -> String {
+        String(format: string("app.version", zhHans: "Motionpaper %@", en: "Motionpaper %@"), version)
     }
 
     static func commitTooltip(_ shortCommit: String) -> String {
@@ -47,57 +43,6 @@ enum AppStrings {
 
     static var diagnosticsCopied: String {
         string("diagnostics.copied", zhHans: "已复制诊断信息", en: "Diagnostics Copied")
-    }
-
-    static var checkForUpdates: String {
-        string("update.action.check", zhHans: "检查更新", en: "Check for Updates")
-    }
-
-    static var checkingForUpdates: String {
-        string("update.action.checking", zhHans: "正在检查更新…", en: "Checking for Updates…")
-    }
-
-    static var upToDate: String {
-        string("update.action.upToDate", zhHans: "已是最新版本", en: "Up to Date")
-    }
-
-    static func installAndRestart(_ target: String) -> String {
-        String(
-            format: string("update.action.installAndRestart", zhHans: "更新并重新启动（%@）", en: "Update and Restart (%@)"),
-            target
-        )
-    }
-
-    static var downloadingUpdate: String {
-        string("update.action.downloading", zhHans: "正在下载更新…", en: "Downloading Update…")
-    }
-
-    static func downloadingUpdateProgress(_ percentage: Int) -> String {
-        String(
-            format: string("update.action.downloadingProgress", zhHans: "正在下载更新（%d%%）…", en: "Downloading Update (%d%%)…"),
-            percentage
-        )
-    }
-
-    static var installingUpdate: String {
-        string("update.action.installing", zhHans: "正在安装更新…", en: "Installing Update…")
-    }
-
-    static var updateCheckFailedRetry: String {
-        string("update.action.checkFailedRetry", zhHans: "检查更新失败，重试", en: "Update Check Failed — Retry")
-    }
-
-    static var updateInstallFailedRecheck: String {
-        string("update.action.installFailedRecheck", zhHans: "安装更新失败，重新检查", en: "Update Failed — Check Again")
-    }
-
-    static var switchToStable: String {
-        string("update.action.switchToStable", zhHans: "更新到正式版", en: "Update to Stable Release")
-    }
-
-    static var updateUnconfigured: String {
-        string("update.error.unconfigured", zhHans: "请使用构建脚本或 GitHub Release 提供的应用。",
-               en: "Please use an app built by the build script or GitHub Releases.")
     }
 
     static var openRepository: String {

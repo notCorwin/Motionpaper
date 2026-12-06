@@ -26,9 +26,7 @@ class CompatibilityVerifierTests(unittest.TestCase):
         self.app = Path(self.temporary.name) / "Motionpaper.app"
         contents = self.app / "Contents"
         (contents / "MacOS").mkdir(parents=True)
-        (contents / "Helpers").mkdir()
         (contents / "MacOS" / "Motionpaper").write_bytes(b"release executable fixture")
-        (contents / "Helpers" / "MotionpaperUpdater").write_bytes(b"updater executable fixture")
         with (contents / "Info.plist").open("wb") as stream:
             plistlib.dump({"MotionpaperCommit": COMMIT}, stream)
         self.native_report = {
@@ -40,7 +38,6 @@ class CompatibilityVerifierTests(unittest.TestCase):
         self.product_version = "26.0"
         self.build_version = "25A1"
         self.native_exit_code = 0
-        self.updater_exit_code = 0
         self.app_timeout = False
 
     def process_runner(self, arguments, capture_output, text, timeout):
@@ -57,8 +54,6 @@ class CompatibilityVerifierTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired(arguments, timeout, output=b"partial report", stderr=b"native timed out")
             stdout = json.dumps(self.native_report)
             return subprocess.CompletedProcess(arguments, self.native_exit_code, stdout, "native diagnostic")
-        if arguments[0].endswith("/Contents/Helpers/MotionpaperUpdater"):
-            return subprocess.CompletedProcess(arguments, self.updater_exit_code, "", "")
         self.fail(f"unexpected subprocess: {arguments}")
 
     def verify(self, **overrides):
@@ -82,13 +77,11 @@ class CompatibilityVerifierTests(unittest.TestCase):
         self.assertEqual(report["system"]["productVersion"], "26.0")
         self.assertEqual(report["system"]["buildVersion"], "25A1")
         self.assertEqual(report["app"]["motionpaperCommit"], COMMIT)
-        self.assertEqual(len(report["app"]["binarySha256"]), 64)
-        self.assertEqual(report["app"]["exitCode"], 0)
         self.assertEqual(
-            report["updater"]["binarySha256"],
-            hashlib.sha256(b"updater executable fixture").hexdigest(),
+            report["app"]["binarySha256"],
+            hashlib.sha256(b"release executable fixture").hexdigest(),
         )
-        self.assertEqual(report["updater"]["exitCode"], 0)
+        self.assertEqual(report["app"]["exitCode"], 0)
 
     def test_rejects_empty_or_invalid_os_versions_without_exact_expectations(self):
         cases = (

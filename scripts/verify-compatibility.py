@@ -12,12 +12,11 @@ import sys
 
 
 APP_TIMEOUT_SECONDS = 60
-HELPER_TIMEOUT_SECONDS = 10
 PROBE_TIMEOUT_SECONDS = 10
 ARCHITECTURES = ("arm64", "x86_64")
 PRODUCT_VERSION_PATTERN = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?\Z")
 BUILD_VERSION_PATTERN = re.compile(r"[0-9]{2}[A-Z][0-9]+[A-Z]?\Z")
-VERIFICATION_SCOPE = "nativeAssertionLifecycleAndUpdaterLaunch"
+VERIFICATION_SCOPE = "nativeAssertionLifecycle"
 
 
 def _output_text(value):
@@ -151,7 +150,6 @@ def verify_compatibility(
     """Return an auditable result document; status is passed only for the full contract."""
     app = Path(app_path).expanduser().resolve()
     executable = app / "Contents" / "MacOS" / "Motionpaper"
-    updater = app / "Contents" / "Helpers" / "MotionpaperUpdater"
     errors = []
     checks = {}
     expected = {
@@ -165,7 +163,7 @@ def verify_compatibility(
         expected["buildVersion"] = expected_build_version
 
     result = {
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "scope": VERIFICATION_SCOPE,
         "desktopFramesObserved": False,
         "status": "failed",
@@ -187,14 +185,6 @@ def verify_compatibility(
             "stdout": "",
             "stderr": "",
             "nativeReport": None,
-        },
-        "updater": {
-            "executablePath": str(updater),
-            "arguments": [],
-            "exitCode": None,
-            "binarySha256": None,
-            "stdout": "",
-            "stderr": "",
         },
         "checks": checks,
         "errors": errors,
@@ -281,15 +271,6 @@ def verify_compatibility(
     except OSError as error:
         errors.append(f"could not hash app executable: {error}")
 
-    try:
-        if not updater.is_file():
-            raise FileNotFoundError(f"updater executable does not exist: {updater}")
-        result["updater"]["binarySha256"] = _sha256(updater)
-        checks["updaterBinaryHashAvailable"] = True
-    except OSError as error:
-        checks["updaterBinaryHashAvailable"] = False
-        errors.append(f"could not hash updater executable: {error}")
-
     if executable.is_file():
         app_process = run_process(
             (executable, "--verify-compatibility", "--verify-assertion-lifecycle"),
@@ -319,23 +300,6 @@ def verify_compatibility(
         except (json.JSONDecodeError, TypeError) as error:
             checks["nativeReportValid"] = False
             errors.append(f"release app stdout is not valid JSON: {error}")
-
-    if updater.is_file():
-        updater_process = run_process((updater,), HELPER_TIMEOUT_SECONDS, process_runner)
-        result["updater"].update({
-            "exitCode": updater_process.get("exitCode"),
-            "stdout": updater_process.get("stdout", ""),
-            "stderr": updater_process.get("stderr", ""),
-            "timedOut": updater_process.get("timedOut", False),
-        })
-        for key in ("launchError", "timeoutSeconds"):
-            if key in updater_process:
-                result["updater"][key] = updater_process[key]
-        problem = _process_problem("MotionpaperUpdater without arguments", updater_process)
-        _check(checks, errors, "updaterStartsWithoutArguments", problem is None, problem or "")
-    else:
-        checks["updaterStartsWithoutArguments"] = False
-        errors.append(f"updater executable does not exist: {updater}")
 
     result["status"] = "passed" if not errors else "failed"
     return result

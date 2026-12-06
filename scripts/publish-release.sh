@@ -3,7 +3,6 @@ set -euo pipefail
 
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}
 commit=${RELEASE_COMMIT:?RELEASE_COMMIT is required}
-channel=${MOTIONPAPER_RELEASE_CHANNEL:-autobuild}
 version=${MOTIONPAPER_VERSION:?MOTIONPAPER_VERSION is required}
 : "${GH_TOKEN:?GH_TOKEN is required}"
 
@@ -11,59 +10,17 @@ version=${MOTIONPAPER_VERSION:?MOTIONPAPER_VERSION is required}
 [[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && ${repository%%/*} != . && ${repository%%/*} != .. && ${repository#*/} != . && ${repository#*/} != .. ]] || {
     echo "error: GITHUB_REPOSITORY must be in owner/repository form" >&2; exit 1;
 }
-[[ $channel == stable || $channel == autobuild ]] || { echo "error: invalid release channel" >&2; exit 1; }
 [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
     echo "error: MOTIONPAPER_VERSION must have three non-leading-zero numeric components" >&2; exit 1;
 }
 
-default_branch=${DEFAULT_BRANCH:-}
-latest_release_url="https://github.com/$repository/releases/latest"
-commit_link=$(printf '[`%s`](https://github.com/%s/commit/%s)' "${commit:0:7}" "$repository" "$commit")
-autobuild_body=$(printf '基于 %s 分支提交 %s 自动构建的版本。\n此版本可能存在 Bug，建议使用 [Latest](%s)。\n\nAutomatically built from commit %s on the %s branch.\nThis build may contain bugs. We recommend using [Latest](%s).\n' \
-    "$default_branch" "$commit_link" "$latest_release_url" "$commit_link" "$default_branch" "$latest_release_url")
-if [[ $channel == stable ]]; then
-    tag="v$version"
-    dmg_name="Motionpaper-$tag.dmg"
-    legacy_dmg_name="Motionpaper-$version-${commit:0:12}.dmg"
-else
-    [[ -n $default_branch ]] || { echo "error: DEFAULT_BRANCH is required for Autobuild releases" >&2; exit 1; }
-    tag=Autobuild
-    dmg_name="Motionpaper-${commit:0:12}.dmg"
-fi
+tag="v$version"
+dmg_name="Motionpaper-$tag.dmg"
+legacy_dmg_name="Motionpaper-$version-${commit:0:12}.dmg"
 dmg_path="dist/$dmg_name"
 download_url="https://github.com/$repository/releases/download/$tag/$dmg_name"
 work_dir=$(mktemp -d)
 trap 'rm -rf "$work_dir"' EXIT HUP INT TERM
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-
-if [[ $channel == autobuild ]]; then
-    branch_path=$(jq -rn --arg branch "$default_branch" '$branch | @uri')
-fi
-
-# Return 1 for an advanced branch and 2 for an API/validation failure.
-is_current_default_head() {
-    local head
-    head=$(gh api "repos/$repository/branches/$branch_path" --jq '.commit.sha') || return 2
-    if [[ ! $head =~ ^[0-9a-f]{40}$ ]]; then
-        echo "error: default branch has an invalid commit" >&2
-        return 2
-    fi
-    [[ $head == "$commit" ]]
-}
-
-skip_if_branch_advanced() {
-    local status
-    if is_current_default_head; then
-        return 0
-    else
-        status=$?
-    fi
-    if [[ $status == 1 ]]; then
-        echo "Skipping Autobuild for $commit: $default_branch has advanced."
-        exit 0
-    fi
-    exit 1
-}
 
 fetch_releases() {
     gh api --paginate "repos/$repository/releases?per_page=100" | jq -s 'add // []' >"$1"
@@ -129,24 +86,20 @@ reconcile_latest_stable() {
     return 1
 }
 
-# A missing ref is distinct from an API failure; annotated tags are peeled to commits.
-resolve_tag_commit() {
-    local requested_tag=$1 ref_file="$work_dir/tag-ref.json" error_file="$work_dir/tag-error.txt"
-    local object_type object_sha depth
-    if gh api "repos/$repository/git/ref/tags/$requested_tag" >"$ref_file" 2>"$error_file"; then
-        :
-    elif [[ $(cat "$error_file") == *'(HTTP 404)'* ]]; then
-        return 2
-    else
-        cat "$error_file" >&2
-        return 1
-    fi
+# Annotated tags can point to another tag before resolving to a commit.
+assert_tag_target() {
+    local ref_file="$work_dir/tag-ref.json" object_type object_sha depth
+    gh api "repos/$repository/git/ref/tags/$tag" >"$ref_file" || return 1
     object_type=$(jq -r '.object.type // empty' "$ref_file")
     object_sha=$(jq -r '.object.sha // empty' "$ref_file")
     for ((depth = 0; depth < 10; depth++)); do
         [[ $object_sha =~ ^[0-9a-f]{40}$ ]] || break
         case "$object_type" in
-            commit) printf '%s\n' "$object_sha"; return 0 ;;
+            commit)
+                [[ $object_sha == "$commit" ]] && return 0
+                echo "error: release tag $tag resolves to $object_sha instead of $commit" >&2
+                return 1
+                ;;
             tag)
                 gh api "repos/$repository/git/tags/$object_sha" >"$work_dir/tag-object.json" || return 1
                 object_type=$(jq -r '.object.type // empty' "$work_dir/tag-object.json")
@@ -155,14 +108,8 @@ resolve_tag_commit() {
             *) break ;;
         esac
     done
-    echo "error: release tag $requested_tag does not resolve to a full commit" >&2
+    echo "error: release tag $tag does not resolve to a full commit" >&2
     return 1
-}
-
-assert_tag_target() {
-    local actual
-    actual=$(resolve_tag_commit "$tag") || { echo "error: could not resolve release tag $tag" >&2; return 1; }
-    [[ $actual == "$commit" ]] || { echo "error: release tag $tag resolves to $actual instead of $commit" >&2; return 1; }
 }
 
 validate_release_identity() {
@@ -171,6 +118,9 @@ validate_release_identity() {
     prerelease=$(jq -r '.prerelease' "$json_file")
     [[ $actual_tag == "$tag" && $prerelease == false ]] || {
         echo "error: release $tag must have the expected tag and not be a prerelease" >&2; return 1;
+    }
+    [[ $(jq -r '.target_commitish // empty' "$json_file") == "$commit" ]] || {
+        echo "error: release $tag target_commitish does not match $commit" >&2; return 1;
     }
 }
 
@@ -182,8 +132,13 @@ asset_metadata() {
     jq --arg name "$2" -r --arg field "$3" '[.assets[]? | select(.name == $name)][0][$field] // empty' "$1"
 }
 
-validate_stable_dmg_names() {
+validate_release_assets() {
     local json_file=$1
+    if [[ $(jq -r '.draft' "$json_file") == true && $(asset_count "$json_file" "update.json") != 0 ]]; then
+        echo "error: draft release $tag contains an obsolete update.json asset" >&2
+        return 1
+    fi
+    # Older releases can also contain the same DMG named after its commit.
     if ! jq -e --arg expected "$dmg_name" --arg legacy "$legacy_dmg_name" \
         '[.assets[]? | select((.name | type) == "string" and (.name | test("\\.dmg$"; "i")) and .name != $expected and .name != $legacy)] | length == 0' \
         "$json_file" >/dev/null; then
@@ -216,16 +171,19 @@ validate_asset_metadata() {
 }
 
 validate_release_dmg() {
-    local json_file=$1 expected_commit=${2:-$commit} expected_name expected_url
+    local json_file=$1 field
     validate_release_identity "$json_file" || return
-    if [[ $channel == stable ]]; then
-        validate_stable_dmg_names "$json_file" || return
-        expected_name=$dmg_name
-    else
-        expected_name="Motionpaper-${expected_commit:0:12}.dmg"
+    validate_release_assets "$json_file" || return
+    validate_asset_metadata "$json_file" "$dmg_name" "$download_url" || return
+    if [[ $(asset_count "$json_file" "$legacy_dmg_name") != 0 ]]; then
+        validate_asset_metadata "$json_file" "$legacy_dmg_name" "${download_url%/*}/$legacy_dmg_name" || return
+        for field in size digest; do
+            if [[ $(asset_metadata "$json_file" "$legacy_dmg_name" "$field") != $(asset_metadata "$json_file" "$dmg_name" "$field") ]]; then
+                echo "error: $legacy_dmg_name and $dmg_name have different $field metadata" >&2
+                return 1
+            fi
+        done
     fi
-    expected_url="https://github.com/$repository/releases/download/$tag/$expected_name"
-    validate_asset_metadata "$json_file" "$expected_name" "$expected_url"
 }
 
 validate_published_release() {
@@ -248,129 +206,36 @@ validate_dmg_contents() {
     }
 }
 
-ensure_legacy_dmg() {
-    local json_file=$1 count legacy_url expected_size expected_digest
-    [[ $(jq -r '.target_commitish // empty' "$json_file") == "$commit" ]] || {
-        echo "error: stable release target_commitish must equal $commit for older clients" >&2; return 1;
-    }
-    validate_asset_metadata "$json_file" "$dmg_name" "$download_url"
-    expected_size=$(asset_metadata "$json_file" "$dmg_name" size)
-    expected_digest=$(asset_metadata "$json_file" "$dmg_name" digest)
-    legacy_url="https://github.com/$repository/releases/download/$tag/$legacy_dmg_name"
-    count=$(asset_count "$json_file" "$legacy_dmg_name")
-    if [[ $count == 0 ]]; then
-        mkdir -p "$work_dir/legacy-source"
-        gh release download "$tag" --repo "$repository" --pattern "$dmg_name" --dir "$work_dir/legacy-source" --clobber
-        validate_dmg_contents "$json_file" "$(file_size "$work_dir/legacy-source/$dmg_name")" "sha256:$(file_sha256 "$work_dir/legacy-source/$dmg_name")"
-        cp "$work_dir/legacy-source/$dmg_name" "$work_dir/$legacy_dmg_name"
-        gh release upload "$tag" "$work_dir/$legacy_dmg_name" --repo "$repository"
-        gh api "repos/$repository/releases/$release_id" >"$work_dir/legacy-uploaded.json"
-        cp "$work_dir/legacy-uploaded.json" "$json_file"
-    fi
-    validate_asset_metadata "$json_file" "$legacy_dmg_name" "$legacy_url"
-    [[ $(asset_metadata "$json_file" "$legacy_dmg_name" size) == "$expected_size" &&
-       $(asset_metadata "$json_file" "$legacy_dmg_name" digest) == "$expected_digest" ]] || {
-        echo "error: legacy DMG differs from the standard DMG" >&2; return 1;
-    }
-}
-
-if [[ $channel == autobuild ]]; then
-    skip_if_branch_advanced
-else
-    assert_tag_target
-fi
-
+assert_tag_target
 fetch_releases "$work_dir/releases.json"
 release_file="$work_dir/release.json"
 jq --arg tag "$tag" '[.[] | select(.tag_name == $tag)]' "$work_dir/releases.json" >"$work_dir/matches.json"
 count=$(jq 'length' "$work_dir/matches.json")
 [[ $count -le 1 ]] || { echo "error: multiple releases use tag $tag" >&2; exit 1; }
-release_exists=false
 if [[ $count == 1 ]]; then
-    release_exists=true
     jq '.[0]' "$work_dir/matches.json" >"$release_file"
-    validate_release_identity "$release_file"
-fi
-
-if [[ $channel == autobuild ]]; then
-    if tag_commit=$(resolve_tag_commit "$tag"); then
-        tag_object=$(jq -r '.object.sha' "$work_dir/tag-ref.json")
+else
+    release_name="Motionpaper $version"
+    release_notes="Support/ReleaseNotes/$version.md"
+    if [[ -f $release_notes ]]; then
+        cp "$release_notes" "$work_dir/release-body.md"
     else
-        status=$?
-        [[ $status == 2 ]] || exit 1
-        if [[ $release_exists == true && $(jq -r '.draft' "$release_file") == false ]]; then
-            echo "error: published Autobuild release has no tag" >&2
-            exit 1
-        fi
-        skip_if_branch_advanced
-        gh api --method POST "repos/$repository/git/refs" -f "ref=refs/tags/$tag" -f "sha=$commit" >"$work_dir/created-tag.json"
-        tag_commit=$commit
-        tag_object=$commit
-    fi
-    if [[ $release_exists == true ]]; then
-        if [[ $(jq -r '.draft' "$release_file") == false ]]; then
-            validate_release_dmg "$release_file" "$tag_commit"
-            [[ -n $(jq -r '.published_at // empty' "$release_file") ]] || { echo "error: Autobuild release has no publication time" >&2; exit 1; }
-        fi
-        if [[ $tag_commit != "$commit" && ${tag_commit:0:12} == ${commit:0:12} ]]; then
-            echo "error: Autobuild commits collide on the DMG name" >&2
-            exit 1
-        fi
-    fi
-fi
-
-if [[ $release_exists == false ]]; then
-    if [[ $channel == stable ]]; then
-        release_name="Motionpaper $version"
-        release_notes="Support/ReleaseNotes/$version.md"
-        if [[ -f $release_notes ]]; then
-            cp "$release_notes" "$work_dir/release-body.md"
-        else
-            printf 'Motionpaper stable release %s.\n' "$version" >"$work_dir/release-body.md"
-        fi
-    else
-        release_name=Autobuild
-        printf '%s\n' "$autobuild_body" >"$work_dir/release-body.md"
+        printf 'Motionpaper stable release %s.\n' "$version" >"$work_dir/release-body.md"
     fi
     jq -n --arg tag_name "$tag" --arg target_commitish "$commit" --arg name "$release_name" \
         --rawfile body "$work_dir/release-body.md" \
         '{tag_name: $tag_name, target_commitish: $target_commitish, name: $name, body: $body, draft: true, prerelease: false, make_latest: "false"}' \
         >"$work_dir/release-request.json"
     gh api --method POST "repos/$repository/releases" --input "$work_dir/release-request.json" >"$release_file"
-    validate_release_identity "$release_file"
 fi
+validate_release_identity "$release_file"
 
 release_id=$(jq -r '.id' "$release_file")
 [[ $release_id =~ ^[1-9][0-9]*$ ]] || { echo "error: release has an invalid id" >&2; exit 1; }
 release_is_draft=$(jq -r '.draft' "$release_file")
 [[ $release_is_draft == true || $release_is_draft == false ]] || { echo "error: invalid release draft state" >&2; exit 1; }
-if [[ $channel == stable ]]; then
-    validate_release_identity "$release_file"
-    validate_stable_dmg_names "$release_file"
-fi
-
-reuse=false
-if [[ $release_is_draft == false ]]; then
-    if [[ $channel == stable || $tag_commit == "$commit" ]]; then
-        validate_published_release "$release_file"
-        if [[ $channel == stable ]]; then ensure_legacy_dmg "$release_file"; fi
-        if [[ $channel == autobuild && $(jq -r '.body // empty' "$release_file") != "$autobuild_body" ]]; then
-            skip_if_branch_advanced
-            printf '%s\n' "$autobuild_body" >"$work_dir/release-body.md"
-            jq -n --rawfile body "$work_dir/release-body.md" \
-                '{name: "Autobuild", body: $body, make_latest: "false"}' >"$work_dir/description-request.json"
-            gh api --method PATCH "repos/$repository/releases/$release_id" \
-                --input "$work_dir/description-request.json" >"$release_file"
-            validate_published_release "$release_file"
-            [[ $(jq -r '.body // empty' "$release_file") == "$autobuild_body" ]] || {
-                echo "error: Autobuild description was not updated" >&2; exit 1;
-            }
-        fi
-        reuse=true
-    fi
-fi
-
-if [[ $reuse == false ]]; then
+if [[ $release_is_draft == true ]]; then
+    validate_release_assets "$release_file"
     dmg_count=$(asset_count "$release_file" "$dmg_name")
     if [[ $dmg_count == 0 ]]; then
         [[ -s $dmg_path ]] || { echo "error: release DMG not found: $dmg_path" >&2; exit 1; }
@@ -390,64 +255,33 @@ if [[ $reuse == false ]]; then
     fi
 
     gh api "repos/$repository/releases/$release_id" >"$work_dir/uploaded.json"
-    validate_release_identity "$work_dir/uploaded.json"
-    if [[ $channel == stable ]]; then validate_stable_dmg_names "$work_dir/uploaded.json"; fi
-    validate_asset_metadata "$work_dir/uploaded.json" "$dmg_name" "$download_url"
+    validate_release_dmg "$work_dir/uploaded.json"
     validate_dmg_contents "$work_dir/uploaded.json" "$verified_dmg_size" "$verified_dmg_digest"
-    if [[ $channel == stable ]]; then ensure_legacy_dmg "$work_dir/uploaded.json"; fi
 
-    if [[ $channel == autobuild ]]; then
-        skip_if_branch_advanced
-        current_tag_commit=$(resolve_tag_commit "$tag") || { echo "error: could not recheck Autobuild tag" >&2; exit 1; }
-        current_tag_object=$(jq -r '.object.sha' "$work_dir/tag-ref.json")
-        [[ $current_tag_commit == "$tag_commit" && $current_tag_object == "$tag_object" ]] || {
-            echo "error: Autobuild tag changed during upload" >&2; exit 1;
-        }
-        tag_commit=$current_tag_commit
-        skip_if_branch_advanced
-        if [[ $tag_commit != "$commit" ]]; then
-            gh api --method PATCH "repos/$repository/git/refs/tags/$tag" -f "sha=$commit" -F force=true >"$work_dir/moved-tag.json"
-        fi
-        assert_tag_target
-        skip_if_branch_advanced
-        printf '%s\n' "$autobuild_body" >"$work_dir/release-body.md"
-        jq -n --rawfile body "$work_dir/release-body.md" \
-            '{name: "Autobuild", body: $body, draft: false, make_latest: "false"}' \
-            >"$work_dir/publish-request.json"
+    assert_tag_target
+    fetch_releases "$work_dir/pre-publish-releases.json"
+    previous_stable_row=$(highest_stable_release "$work_dir/pre-publish-releases.json")
+    make_latest=false
+    if [[ -z $previous_stable_row ]]; then
+        make_latest=true
     else
-        assert_tag_target
-        python3 "$script_dir/publish-update-feed.py" --verified-release "$work_dir/uploaded.json" --result "$work_dir/feed-result.json"
-        fetch_releases "$work_dir/pre-publish-releases.json"
-        previous_stable_row=$(highest_stable_release "$work_dir/pre-publish-releases.json")
-        make_latest=false
-        if [[ -z $previous_stable_row ]]; then
-            make_latest=true
-        else
-            IFS=$'\t' read -r _ previous_stable_tag <<<"$previous_stable_row"
-            if version_at_least "$version" "${previous_stable_tag#v}"; then make_latest=true; fi
-        fi
-        jq -n --arg make_latest "$make_latest" '{draft: false, make_latest: $make_latest}' >"$work_dir/publish-request.json"
+        IFS=$'\t' read -r _ previous_stable_tag <<<"$previous_stable_row"
+        if version_at_least "$version" "${previous_stable_tag#v}"; then make_latest=true; fi
     fi
+    jq -n --arg make_latest "$make_latest" '{draft: false, make_latest: $make_latest}' >"$work_dir/publish-request.json"
     gh api --method PATCH "repos/$repository/releases/$release_id" --input "$work_dir/publish-request.json" >"$work_dir/published.json"
     gh api "repos/$repository/releases/$release_id" >"$release_file"
     validate_published_release "$release_file"
     validate_dmg_contents "$release_file" "$verified_dmg_size" "$verified_dmg_digest"
-    if [[ $channel == stable ]]; then
-        python3 "$script_dir/publish-update-feed.py" --verified-release "$release_file" --result "$work_dir/feed-result.json" --verify-only
-    fi
-fi
-
-if [[ $channel == autobuild || $reuse == true ]]; then
-    python3 "$script_dir/publish-update-feed.py" --verified-release "$release_file" --result "$work_dir/feed-result.json"
-fi
-
-if [[ $channel == stable ]]; then
-    fetch_releases "$work_dir/releases-final.json"
-    reconcile_latest_stable "$work_dir/releases-final.json"
-fi
-
-if [[ $reuse == false ]]; then
-    echo "Published $channel release $tag for $commit."
 else
-    echo "Reusing complete published $channel release $tag."
+    validate_published_release "$release_file"
+fi
+
+fetch_releases "$work_dir/releases-final.json"
+reconcile_latest_stable "$work_dir/releases-final.json"
+
+if [[ $release_is_draft == true ]]; then
+    echo "Published stable release $tag for $commit."
+else
+    echo "Reusing complete published stable release $tag."
 fi

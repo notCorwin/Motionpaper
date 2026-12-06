@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify update launch is confirmed only after wallpaper playback is ready."""
+"""Verify playback startup, automatic retries, and localized menu actions."""
 
 import json
 import os
@@ -14,8 +14,6 @@ import uuid
 
 
 WALLPAPER = "/System/Library/PrivateFrameworks/Wallpaper.framework/Versions/A/Wallpaper"
-COMMIT = "b" * 40
-PREVIOUS_COMMIT = "a" * 40
 ACQUIRE_DELAY_SECONDS = 2
 RETRY_DELAY_SECONDS = 3
 
@@ -53,46 +51,21 @@ def make_application(root, binary, scenario):
             {
                 "CFBundleDevelopmentRegion": "en",
                 "CFBundleLocalizations": ["en", "zh-Hans"],
-                "CFBundleIdentifier": f"local.motionpaper.update-readiness.{uuid.uuid4().hex}",
+                "CFBundleIdentifier": f"local.motionpaper.playback-test.{uuid.uuid4().hex}",
                 "CFBundleExecutable": "Motionpaper",
                 "CFBundleName": "Motionpaper",
                 "CFBundlePackageType": "APPL",
                 "LSUIElement": True,
-                "MotionpaperCommit": COMMIT,
-                "MotionpaperUpdateURL": "http://127.0.0.1:9/update.json",
+                "CFBundleShortVersionString": "1.0.0",
+                "MotionpaperRepositoryURL": "https://github.com/notCorwin/Motionpaper",
             },
             stream,
         )
-    return application.absolute(), executable.absolute()
-
-
-def make_transaction(root, application):
-    directory = root / f".motionpaper-update-{uuid.uuid4()}"
-    directory.mkdir()
-    canonical_directory = directory.absolute()
-    canonical_application = application.absolute()
-    if canonical_directory.parent != canonical_application.parent:
-        raise RuntimeError("Prepared update directory and destination must share a parent")
-
-    def directory_file_url(path):
-        url = path.as_uri()
-        return url if url.endswith("/") else url + "/"
-
-    plan = {
-        "directory": directory_file_url(canonical_directory),
-        "destination": directory_file_url(canonical_application),
-        "commit": COMMIT,
-        "previousCommit": PREVIOUS_COMMIT,
-    }
-    (canonical_directory / "update.json").write_text(json.dumps(plan), encoding="utf-8")
-    # Preparation creates this lease file; the readiness check never invokes the updater.
-    (canonical_directory / "lock").touch()
-    return canonical_directory
+    return executable.absolute()
 
 
 def launch_case(root, binary, fixture_directory, scenario, should_fail, retry=False):
-    application, executable = make_application(root, binary, scenario)
-    transaction = make_transaction(root, application)
+    executable = make_application(root, binary, scenario)
     verification_directory = root / f"verification-{scenario}"
     log = root / f"assertions-{scenario}.log"
     environment = dict(os.environ)
@@ -110,9 +83,7 @@ def launch_case(root, binary, fixture_directory, scenario, should_fail, retry=Fa
         environment["MOTIONPAPER_ASSERTION_ACQUIRE_FAIL_ONCE"] = "1"
 
     process_started_monotonic = time.clock_gettime(time.CLOCK_MONOTONIC)
-    arguments = [
-        str(executable), "--verify-update-launch", "--complete-update", str(transaction), COMMIT,
-    ]
+    arguments = [str(executable), "--verify-playback-launch"]
     if retry:
         arguments.append("--verify-playback-retry")
     process = subprocess.Popen(arguments, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -141,8 +112,6 @@ def launch_case(root, binary, fixture_directory, scenario, should_fail, retry=Fa
             raise RuntimeError(f"Delayed fixture failure was not reflected in the report: {report}")
         if [event[0] for event in events] != ["failed"]:
             raise RuntimeError(f"Expected only a failed acquisition event, got: {events}")
-        if (transaction / "launched.json").exists():
-            raise RuntimeError("Failed playback acquisition incorrectly confirmed the update launch")
         return report
 
     if report.get("state") != "enabled":
@@ -157,73 +126,41 @@ def launch_case(root, binary, fixture_directory, scenario, should_fail, retry=Fa
     if retry and acquired_monotonic - float(events[0][1]) < ACQUIRE_DELAY_SECONDS + RETRY_DELAY_SECONDS - 0.5:
         raise RuntimeError(f"Playback retried before the automatic delay elapsed: {events}")
 
-    acquired_unix_ns = int(acquired[2])
-    receipt_path = transaction / "launched.json"
-    if not receipt_path.is_file():
-        raise RuntimeError(
-            "Playback became enabled but no update launch receipt was written: "
-            f"report={report}; fixture={events}; stdout={stdout!r}; stderr={stderr!r}"
-        )
-    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-    if receipt.get("commit") != COMMIT or receipt.get("pid") != process.pid:
-        raise RuntimeError(f"Incorrect update launch receipt: {receipt}; expected PID {process.pid}")
-    receipt_mtime_ns = receipt_path.stat().st_mtime_ns
-    if receipt_mtime_ns < acquired_unix_ns:
-        raise RuntimeError(
-            "Update launch receipt predates successful playback acquisition: "
-            f"receipt={receipt_mtime_ns}, acquired={acquired_unix_ns}"
-        )
     return report
 
 
-def verify_channel_menus(root, binary, fixture_directory):
-    for channel in ("autobuild", "stable"):
-        application, executable = make_application(root, binary, f"menu-{channel}")
-        information = application / "Contents/Info.plist"
-        with information.open("rb") as stream:
-            metadata = plistlib.load(stream)
-        path = "latest/download" if channel == "stable" else "download/Autobuild"
-        feed_url = f"https://github.com/notCorwin/Motionpaper/releases/{path}/update.json"
-        metadata.update(
-            CFBundleShortVersionString="1.0.0",
-            MotionpaperReleaseChannel=channel,
-            MotionpaperRepositoryURL="https://github.com/notCorwin/Motionpaper",
-            MotionpaperUpdateURL=feed_url,
-        )
-        with information.open("wb") as stream:
-            plistlib.dump(metadata, stream)
-        for language in ("zh-Hans", "en"):
-            output = root / f"menu-{channel}-{language}"
-            environment = dict(os.environ, DYLD_FRAMEWORK_PATH=str(fixture_directory),
-                               MOTIONPAPER_VERIFICATION_DIRECTORY=str(output))
-            environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_FAIL", None)
-            environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_FAIL_ONCE", None)
-            environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_DELAY_SECONDS", None)
-            run_result = subprocess.run([str(executable), "-AppleLanguages", f"({language})", "--verify-ui"],
-                                        env=environment, capture_output=True, text=True, timeout=20)
-            if run_result.returncode != 0:
-                raise RuntimeError(f"{channel} ({language}) menu verification failed: {run_result.stderr}")
-            report = json.loads((output / "verification.json").read_text())
-            if (report.get("phase") != "terminated" or report.get("hasCheckedMenuItem")
-                    or not report.get("applicationMenuVerified") or not report.get("updateMenuVerified")):
-                raise RuntimeError(f"Unexpected {channel} ({language}) menu report: {report}")
+def verify_menus(root, binary, fixture_directory):
+    executable = make_application(root, binary, "menu")
+    for language in ("zh-Hans", "en"):
+        output = root / f"menu-{language}"
+        environment = dict(os.environ, DYLD_FRAMEWORK_PATH=str(fixture_directory),
+                           MOTIONPAPER_VERIFICATION_DIRECTORY=str(output))
+        environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_FAIL", None)
+        environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_FAIL_ONCE", None)
+        environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_DELAY_SECONDS", None)
+        run_result = subprocess.run([str(executable), "-AppleLanguages", f"({language})", "--verify-ui"],
+                                    env=environment, capture_output=True, text=True, timeout=20)
+        if run_result.returncode != 0:
+            raise RuntimeError(f"{language} menu verification failed: {run_result.stderr}")
+        report = json.loads((output / "verification.json").read_text())
+        if (report.get("phase") != "terminated" or report.get("hasCheckedMenuItem")
+                or not report.get("applicationMenuVerified")):
+            raise RuntimeError(f"Unexpected {language} menu report: {report}")
 
 
 def main():
     if len(sys.argv) != 2:
         raise SystemExit(f"Usage: {Path(sys.argv[0]).name} <debug-Motionpaper-binary>")
     binary = Path(sys.argv[1]).resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="motionpaper-update-readiness-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="motionpaper-playback-") as temporary:
         root = Path(temporary).absolute()
         fixture_directory = compile_fixture(root / "fixture")
         success = launch_case(root, binary, fixture_directory, "success", should_fail=False)
         failure = launch_case(root, binary, fixture_directory, "failure", should_fail=True)
         launch_case(root, binary, fixture_directory, "retry", should_fail=False, retry=True)
-        verify_channel_menus(root, binary, fixture_directory)
-    print("Delayed successful playback wrote a matching update receipt only after acquisition.")
-    print("Delayed failed playback exited cleanly without confirming the update launch.")
-    print("Automatic recovery restored playback after one failed native acquisition.")
-    print("Autobuild and stable menus have working update actions and no login checkmarks.")
+        verify_menus(root, binary, fixture_directory)
+    print("Verified delayed acquisition, failure, automatic retry and shutdown of playback.")
+    print("Verified English and Simplified Chinese menus.")
     print(f"Reports: success={success['phase']}/{success['state']}, failure={failure['phase']}/{failure['state']}")
 
 

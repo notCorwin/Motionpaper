@@ -17,7 +17,6 @@ COVERAGE_SPEC.loader.exec_module(COVERAGE)
 
 COMMIT = "c" * 40
 APP_SHA256 = "1" * 64
-UPDATER_SHA256 = "2" * 64
 
 
 def target_catalog():
@@ -34,8 +33,8 @@ def target_catalog():
 
 def report(product_version="15.0", architecture="arm64", build_version="24A1"):
     return {
-        "schemaVersion": 2,
-        "scope": "nativeAssertionLifecycleAndUpdaterLaunch",
+        "schemaVersion": 3,
+        "scope": "nativeAssertionLifecycle",
         "desktopFramesObserved": False,
         "status": "passed",
         "errors": [],
@@ -62,11 +61,6 @@ def report(product_version="15.0", architecture="arm64", build_version="24A1"):
                 "assertionLifecycleVerified": True,
             },
         },
-        "updater": {
-            "binarySha256": UPDATER_SHA256,
-            "exitCode": 0,
-            "arguments": [],
-        },
         "checks": {name: True for name in COVERAGE.REQUIRED_CHECKS},
         "runner": "macos-15",
     }
@@ -88,19 +82,16 @@ class CompatibilityCoverageTests(unittest.TestCase):
             "report_paths": [self.report_path] if paths is None else paths,
             "expected_commit": COMMIT,
             "expected_app_sha256": APP_SHA256,
-            "expected_updater_sha256": UPDATER_SHA256,
             "artifact_commit": COMMIT,
         }
         arguments.update(overrides)
         return COVERAGE.build_summary(**arguments)
 
-    def test_reads_commit_and_hashes_both_binaries_from_app_bundle(self):
+    def test_reads_commit_and_hashes_executable_from_app_bundle(self):
         app = Path(self.temporary.name) / "Motionpaper.app"
         contents = app / "Contents"
         (contents / "MacOS").mkdir(parents=True)
-        (contents / "Helpers").mkdir()
         (contents / "MacOS" / "Motionpaper").write_bytes(b"release app")
-        (contents / "Helpers" / "MotionpaperUpdater").write_bytes(b"release updater")
         with (contents / "Info.plist").open("wb") as stream:
             plistlib.dump({"MotionpaperCommit": COMMIT}, stream)
 
@@ -108,15 +99,14 @@ class CompatibilityCoverageTests(unittest.TestCase):
 
         self.assertEqual(identity["commit"], COMMIT)
         self.assertEqual(identity["appBinarySha256"], hashlib.sha256(b"release app").hexdigest())
-        self.assertEqual(identity["updaterBinarySha256"], hashlib.sha256(b"release updater").hexdigest())
 
     def test_accepts_exact_case_and_records_build_without_claiming_playback(self):
         summary = self.summarize()
 
         self.assertEqual(summary["status"], "incomplete")
-        self.assertEqual(summary["scope"], "nativeAssertionLifecycleAndUpdaterLaunch")
+        self.assertEqual(summary["scope"], "nativeAssertionLifecycle")
         self.assertFalse(summary["desktopFramesObserved"])
-        self.assertIn("does not establish wallpaper playback", summary["claim"])
+        self.assertIn("requires observing desktop frames", summary["claim"])
         self.assertEqual(summary["counts"]["targetCases"], 3)
         self.assertEqual(summary["counts"]["verifiedCases"], 1)
         self.assertEqual(summary["counts"]["missingCases"], 2)
@@ -147,11 +137,10 @@ class CompatibilityCoverageTests(unittest.TestCase):
         self.assertTrue(any("not an exact target case" in error
                             for error in summary["rejectedReports"][0]["errors"]))
 
-    def test_rejects_reports_with_mixed_commit_or_either_binary_digest(self):
+    def test_rejects_reports_with_mixed_commit_or_binary_digest(self):
         cases = (
             ("expected", "commit", "d" * 40),
             ("app", "binarySha256", "3" * 64),
-            ("updater", "binarySha256", "4" * 64),
         )
         for section, key, value in cases:
             with self.subTest(section=section, key=key):
@@ -165,10 +154,10 @@ class CompatibilityCoverageTests(unittest.TestCase):
                 self.assertEqual(summary["counts"]["verifiedCases"], 0)
                 self.assertEqual(summary["counts"]["reportsRejected"], 1)
 
-    def test_rejects_legacy_playback_report_and_missing_updater_hash(self):
+    def test_rejects_legacy_playback_report_and_missing_app_hash(self):
         candidate = report()
         candidate["app"]["nativeReport"]["playbackVerified"] = True
-        candidate["updater"].pop("binarySha256")
+        candidate["app"].pop("binarySha256")
         self.write_report(candidate)
 
         summary = self.summarize()
@@ -177,7 +166,7 @@ class CompatibilityCoverageTests(unittest.TestCase):
         self.assertEqual(summary["counts"]["verifiedCases"], 0)
         errors = summary["rejectedReports"][0]["errors"]
         self.assertTrue(any("legacy playbackVerified" in error for error in errors))
-        self.assertTrue(any("updater binary SHA-256" in error for error in errors))
+        self.assertTrue(any("app binary SHA-256" in error for error in errors))
 
     def test_failed_report_with_invalid_build_metadata_is_not_credited(self):
         candidate = report()

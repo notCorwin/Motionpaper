@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (startsWith(github.ref, 'refs/tags/v') && 'stable' || 'autobuild') }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 'stable' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -20,15 +20,9 @@ jobs:
     timeout-minutes: 15
     outputs:
       commit: ${{ steps.target.outputs.commit }}
-      default_branch: ${{ steps.target.outputs.default_branch }}
-      should_release: ${{ steps.target.outputs.should_release }}
-      channel: ${{ steps.target.outputs.channel }}
       version: ${{ steps.target.outputs.version }}
-      dmg_name: ${{ steps.target.outputs.dmg_name }}
     steps:
       - uses: actions/checkout@v7.0.1
-        with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.default_branch || github.sha }}
 
       - id: swift
         name: Identify Swift toolchain and workspace
@@ -46,65 +40,29 @@ jobs:
             ${{ runner.os }}-universal-${{ steps.swift.outputs.workspace }}-swift-${{ steps.swift.outputs.version }}-
 
       - id: target
-        name: Resolve release target
-        env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        name: Verify release metadata and localization
         run: |
-          commit=$(git rev-parse HEAD)
-          should_release=false
-          channel=autobuild
-          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Support/Info.plist)
-          if [ "$GITHUB_EVENT_NAME" = push ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            channel=stable
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
             version=${GITHUB_REF_NAME#v}
-            if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-              echo "error: stable release tag must be vX.Y.Z without leading zeroes: $GITHUB_REF_NAME" >&2
-              exit 1
-            fi
-            should_release=true
-          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || { [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" ]; }; then
-            should_release=true
-          fi
-          if [ "$channel" = stable ]; then
-            dmg_name="Motionpaper-v$version.dmg"
-          else
-            short_commit=$(printf '%s' "$commit" | cut -c 1-12)
-            dmg_name="Motionpaper-$short_commit.dmg"
-          fi
-          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
-          printf 'default_branch=%s\n' "$DEFAULT_BRANCH" >> "$GITHUB_OUTPUT"
-          printf 'should_release=%s\n' "$should_release" >> "$GITHUB_OUTPUT"
-          printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
-          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-          printf 'dmg_name=%s\n' "$dmg_name" >> "$GITHUB_OUTPUT"
-          printf 'Release channel: %s\nRelease version: %s\nDMG name: %s\n' "$channel" "$version" "$dmg_name"
-
-      - name: Test playback and update behavior
-        run: swift test --parallel
-
-      - name: Verify update launch waits for playback readiness
-        run: python3 scripts/verify-update-readiness.py "$(swift build --show-bin-path)/Motionpaper"
-
-      - name: Verify release metadata and localization consistency
-        run: |
-          if [ "${{ steps.target.outputs.channel }}" = stable ]; then
-            python3 scripts/verify-release-metadata.py --expected-version "${{ steps.target.outputs.version }}"
+            python3 scripts/verify-release-metadata.py --expected-version "$version"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
           else
             python3 scripts/verify-release-metadata.py
           fi
 
-      - name: Test compatibility verifier contract
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Test app and playback behavior
+        run: swift test --parallel
 
-      - name: Verify update task can quit through AppKit
-        run: python3 scripts/verify-update-termination.py "$(swift build --show-bin-path)/Motionpaper"
+      - name: Verify playback startup, retry and localized menus
+        run: python3 scripts/verify-playback-launch.py "$(swift build --show-bin-path)/Motionpaper"
+
+      - name: Test verification and release scripts
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
       - name: Build the menu bar app
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
-          MOTIONPAPER_RELEASE_CHANNEL: ${{ steps.target.outputs.channel }}
-          MOTIONPAPER_VERSION: ${{ steps.target.outputs.version }}
-          MOTIONPAPER_UPDATE_PUBLIC_KEY: ${{ vars.MOTIONPAPER_UPDATE_PUBLIC_KEY }}
         run: sh scripts/build-app.sh release
 
       - name: Verify wallpaper linking and native assertion ownership
@@ -121,14 +79,14 @@ jobs:
           retention-days: 1
 
       - name: Package release DMG
-        if: steps.target.outputs.should_release == 'true'
+        if: steps.target.outputs.version != ''
         run: sh scripts/package-release.sh
 
       - uses: actions/upload-artifact@v7.0.2
-        if: steps.target.outputs.should_release == 'true'
+        if: steps.target.outputs.version != ''
         with:
           name: motionpaper-release-${{ steps.target.outputs.commit }}
-          path: dist/${{ steps.target.outputs.dmg_name }}
+          path: dist/Motionpaper-v${{ steps.target.outputs.version }}.dmg
           if-no-files-found: error
           retention-days: 1
 
@@ -215,7 +173,7 @@ jobs:
           path: reports
           merge-multiple: true
 
-      - name: Hash the release binaries and summarize exact target evidence
+      - name: Hash the release binary and summarize exact target evidence
         run: |
           tar -xzf dist/Motionpaper.app.tar.gz -C dist
           python3 scripts/compatibility-coverage.py \
@@ -235,7 +193,7 @@ jobs:
 
   publish:
     needs: [build, compatibility, compatibility-coverage]
-    if: needs.build.outputs.should_release == 'true'
+    if: needs.build.outputs.version != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -251,13 +209,10 @@ jobs:
           name: motionpaper-release-${{ needs.build.outputs.commit }}
           path: dist
 
-      - name: Publish release and static update feed
+      - name: Publish tagged release
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           RELEASE_COMMIT: ${{ needs.build.outputs.commit }}
-          DEFAULT_BRANCH: ${{ needs.build.outputs.default_branch }}
-          MOTIONPAPER_RELEASE_CHANNEL: ${{ needs.build.outputs.channel }}
           MOTIONPAPER_VERSION: ${{ needs.build.outputs.version }}
-          MOTIONPAPER_UPDATE_SIGNING_KEY: ${{ secrets.MOTIONPAPER_UPDATE_SIGNING_KEY }}
         run: bash scripts/publish-release.sh

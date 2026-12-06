@@ -5,8 +5,6 @@ cd "$motionpaper_root"
 motionpaper_configuration=${1:-release}
 case "$motionpaper_configuration" in debug|release) ;; *) exit 2 ;; esac
 
-motionpaper_channel=${MOTIONPAPER_RELEASE_CHANNEL:-autobuild}
-case "$motionpaper_channel" in stable|autobuild) ;; *) echo "error: MOTIONPAPER_RELEASE_CHANNEL must be stable or autobuild" >&2; exit 1 ;; esac
 motionpaper_source_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Support/Info.plist)
 motionpaper_version=${MOTIONPAPER_VERSION:-$motionpaper_source_version}
 motionpaper_valid_version() {
@@ -30,11 +28,6 @@ motionpaper_valid_version "$motionpaper_version" || {
     echo "error: release version must be three non-leading-zero numeric components: $motionpaper_version" >&2
     exit 1
 }
-if [ "$motionpaper_channel" = stable ] && [ -z "${MOTIONPAPER_VERSION:-}" ]; then
-    echo "error: stable builds require MOTIONPAPER_VERSION from the release tag" >&2
-    exit 1
-fi
-
 motionpaper_commit=$(git rev-parse HEAD)
 case "$motionpaper_commit" in *[!0-9a-f]*|'') echo "error: expected a lowercase full git commit hash" >&2; exit 1 ;; esac
 [ "${#motionpaper_commit}" -eq 40 ] || { echo "error: expected a lowercase full git commit hash" >&2; exit 1; }
@@ -56,47 +49,21 @@ case "$motionpaper_repository" in
 esac
 
 motionpaper_repository_url="https://github.com/$motionpaper_repository"
-if [ "$motionpaper_channel" = stable ]; then
-    motionpaper_update_url="https://github.com/$motionpaper_repository/releases/latest/download/update.json"
-else
-    motionpaper_update_url="https://github.com/$motionpaper_repository/releases/download/Autobuild/update.json"
-fi
-motionpaper_update_public_key=${MOTIONPAPER_UPDATE_PUBLIC_KEY:-}
-if [ -n "$motionpaper_update_public_key" ]; then
-    python3 - "$motionpaper_update_public_key" <<'PY'
-import base64
-import sys
-
-try:
-    raw = base64.b64decode(sys.argv[1].strip(), validate=True)
-except ValueError:
-    raise SystemExit("error: MOTIONPAPER_UPDATE_PUBLIC_KEY must be valid base64")
-if len(raw) != 32:
-    raise SystemExit("error: MOTIONPAPER_UPDATE_PUBLIC_KEY must decode to 32 bytes")
-PY
-fi
 swift build -c "$motionpaper_configuration" --arch arm64
 motionpaper_arm64_bin=$(swift build -c "$motionpaper_configuration" --arch arm64 --show-bin-path)
 swift build -c "$motionpaper_configuration" --arch x86_64
 motionpaper_x86_64_bin=$(swift build -c "$motionpaper_configuration" --arch x86_64 --show-bin-path)
 motionpaper_app="$motionpaper_root/dist/Motionpaper.app"
-mkdir -p "$motionpaper_app/Contents/MacOS" "$motionpaper_app/Contents/Resources" "$motionpaper_app/Contents/Helpers" .build/icon-tools
+rm -rf "$motionpaper_app"
+mkdir -p "$motionpaper_app/Contents/MacOS" "$motionpaper_app/Contents/Resources" .build/icon-tools
 motionpaper_executable="$motionpaper_app/Contents/MacOS/Motionpaper"
-motionpaper_updater="$motionpaper_app/Contents/Helpers/MotionpaperUpdater"
-rm -f "$motionpaper_executable" "$motionpaper_updater"
 xcrun lipo -create "$motionpaper_arm64_bin/Motionpaper" "$motionpaper_x86_64_bin/Motionpaper" -output "$motionpaper_executable"
-xcrun lipo -create "$motionpaper_arm64_bin/MotionpaperUpdater" "$motionpaper_x86_64_bin/MotionpaperUpdater" -output "$motionpaper_updater"
-chmod 755 "$motionpaper_executable" "$motionpaper_updater"
-/usr/bin/codesign --force --sign - --identifier local.motionpaper.updater "$motionpaper_updater"
+chmod 755 "$motionpaper_executable"
 cp Support/Info.plist "$motionpaper_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $motionpaper_version" "$motionpaper_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $motionpaper_version" "$motionpaper_app/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :MotionpaperReleaseChannel $motionpaper_channel" "$motionpaper_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :MotionpaperCommit $motionpaper_commit" "$motionpaper_app/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :MotionpaperUpdateURL $motionpaper_update_url" "$motionpaper_app/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :MotionpaperUpdatePublicKey $motionpaper_update_public_key" "$motionpaper_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :MotionpaperRepositoryURL $motionpaper_repository_url" "$motionpaper_app/Contents/Info.plist"
-rm -rf "$motionpaper_app/Contents/Resources/en.lproj" "$motionpaper_app/Contents/Resources/zh-Hans.lproj"
 cp -R Support/Localization/en.lproj Support/Localization/zh-Hans.lproj "$motionpaper_app/Contents/Resources/"
 if [ ! -f .build/icon-tools/GenerateIcon ] || [ Tools/GenerateIcon.swift -nt .build/icon-tools/GenerateIcon ]; then
     xcrun swiftc -swift-version 6 Tools/GenerateIcon.swift -o .build/icon-tools/GenerateIcon

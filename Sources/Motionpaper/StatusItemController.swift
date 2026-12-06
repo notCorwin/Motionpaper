@@ -2,7 +2,6 @@ import AppKit
 import PlaybackCore
 import QuartzCore
 import ServiceManagement
-import UpdateCore
 
 @MainActor
 final class StatusItemController: NSObject, NSMenuDelegate {
@@ -12,8 +11,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         static let version = NSUserInterfaceItemIdentifier("motionpaper.menu.version")
         static let playbackStatus = NSUserInterfaceItemIdentifier("motionpaper.menu.playbackStatus")
         static let copyDiagnostics = NSUserInterfaceItemIdentifier("motionpaper.menu.copyDiagnostics")
-        static let update = NSUserInterfaceItemIdentifier("motionpaper.menu.update")
-        static let stableRelease = NSUserInterfaceItemIdentifier("motionpaper.menu.stableRelease")
         static let repository = NSUserInterfaceItemIdentifier("motionpaper.menu.repository")
         static let launchAtLogin = NSUserInterfaceItemIdentifier("motionpaper.menu.launchAtLogin")
         static let loginApproval = NSUserInterfaceItemIdentifier("motionpaper.menu.loginApproval")
@@ -23,30 +20,20 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     let symbolView = StatusSymbolView()
     let menu = NSMenu()
-    private let versionItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let versionItem = NSMenuItem(title: "Motionpaper", action: nil, keyEquivalent: "")
     private let playbackStatusItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let copyDiagnosticsItem = NSMenuItem(title: AppStrings.copyDiagnostics, action: nil, keyEquivalent: "")
     private let launchAtLoginItem = NSMenuItem(title: AppStrings.launchAtLoginDisabled, action: nil, keyEquivalent: "")
     private let loginApprovalItem = NSMenuItem(title: AppStrings.loginApprovalOpenSettings, action: nil, keyEquivalent: "")
     private let launchAtLogin = LaunchAtLoginController()
     private var isUpdatingLaunchAtLogin = false
-    private let updateItem = NSMenuItem(title: AppStrings.checkForUpdates, action: nil, keyEquivalent: "")
-    private let stableReleaseItem = NSMenuItem(title: AppStrings.switchToStable, action: nil, keyEquivalent: "")
     private let repositoryItem = NSMenuItem(title: AppStrings.openRepository, action: nil, keyEquivalent: "")
     private let quitItem = NSMenuItem(title: AppStrings.quitApp, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-    private let isAutobuild = Bundle.main.object(forInfoDictionaryKey: "MotionpaperReleaseChannel") as? String != "stable"
-    private var isUpdating = false
     private var isLowPowerMode = false
     private var playbackState: PlaybackController.State = .disabled
-    private var hasPlaybackFailure = false
-    private var hasUpdateFailure = false
 
-    var onCheckForUpdates: (@MainActor () -> Void)?
-    var onInstallUpdate: (@MainActor () -> Void)?
-    var onInstallStableRelease: (@MainActor () -> Void)?
     var onOpenRepository: (@MainActor () -> Void)?
     var onCopyDiagnostics: (@MainActor () -> Void)?
-    var onMenuWillOpen: (@MainActor () -> Void)?
 
     override init() {
         super.init()
@@ -70,17 +57,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.delegate = self
 
         let bundle = Bundle.main
-        let title: String
-        if bundle.object(forInfoDictionaryKey: "MotionpaperReleaseChannel") as? String == "stable" {
-            guard let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-                  !version.isEmpty else {
-                preconditionFailure("A stable Motionpaper build must declare its version")
-            }
-            title = AppStrings.versionStable(version)
-        } else {
-            title = AppStrings.versionAutobuild
+        if let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String, !version.isEmpty {
+            versionItem.title = AppStrings.version(version)
         }
-        versionItem.title = title
         versionItem.identifier = MenuItemID.version
         versionItem.isEnabled = false
         if let commit = bundle.object(forInfoDictionaryKey: "MotionpaperCommit") as? String {
@@ -98,17 +77,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.addItem(copyDiagnosticsItem)
 
         menu.addItem(.separator())
-
-        updateItem.identifier = MenuItemID.update
-        updateItem.target = self
-        updateItem.action = #selector(checkForUpdates)
-        menu.addItem(updateItem)
-
-        stableReleaseItem.identifier = MenuItemID.stableRelease
-        stableReleaseItem.target = self
-        stableReleaseItem.action = #selector(installStableRelease)
-        stableReleaseItem.isHidden = true
-        menu.addItem(stableReleaseItem)
 
         repositoryItem.identifier = MenuItemID.repository
         repositoryItem.action = #selector(openRepository)
@@ -143,9 +111,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.items.first { $0.identifier == id }
     }
 
-    @objc private func checkForUpdates() { onCheckForUpdates?() }
-    @objc private func installUpdate() { onInstallUpdate?() }
-    @objc private func installStableRelease() { onInstallStableRelease?() }
     @objc private func openRepository() { onOpenRepository?() }
     @objc private func openLoginSettings() { SMAppService.openSystemSettingsLoginItems() }
 
@@ -156,7 +121,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         copyDiagnosticsItem.title = AppStrings.copyDiagnostics
-        onMenuWillOpen?()
         updateLaunchAtLogin(launchAtLogin.status)
     }
 
@@ -200,57 +164,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         update(playbackState)
     }
 
-    func update(_ state: UpdateController.State) {
-        isUpdating = state.isBusy
-        stableReleaseItem.isEnabled = !isUpdating
-        updateItem.isEnabled = true
-        updateItem.title = AppStrings.checkForUpdates
-        updateItem.toolTip = nil
-        updateItem.action = #selector(checkForUpdates)
-        switch state {
-        case .idle:
-            hasUpdateFailure = false
-        case .checking:
-            hasUpdateFailure = false
-            updateItem.title = AppStrings.checkingForUpdates
-            updateItem.isEnabled = false
-        case .upToDate:
-            hasUpdateFailure = false
-            updateItem.title = AppStrings.upToDate
-            updateItem.isEnabled = false
-        case .available(let manifest):
-            hasUpdateFailure = false
-            updateItem.title = AppStrings.installAndRestart(manifest.version?.description ?? manifest.shortCommit)
-            updateItem.action = #selector(installUpdate)
-        case .downloading(_, let progress):
-            hasUpdateFailure = false
-            updateItem.title = progress.map { AppStrings.downloadingUpdateProgress($0.percentage) } ?? AppStrings.downloadingUpdate
-            updateItem.isEnabled = false
-        case .installing:
-            hasUpdateFailure = false
-            updateItem.title = AppStrings.installingUpdate
-            updateItem.isEnabled = false
-        case .checkFailed(let message):
-            hasUpdateFailure = true
-            updateItem.title = AppStrings.updateCheckFailedRetry
-            updateItem.toolTip = message
-        case .installFailed(let message):
-            hasUpdateFailure = true
-            updateItem.title = AppStrings.updateInstallFailedRecheck
-            updateItem.toolTip = message
-        }
-        updateDiagnosticsVisibility()
-    }
-
-    func updateStableRelease(_ manifest: UpdateManifest?) {
-        guard isAutobuild, manifest?.version != nil else {
-            stableReleaseItem.isHidden = true
-            return
-        }
-        stableReleaseItem.isHidden = false
-        stableReleaseItem.isEnabled = !isUpdating
-    }
-
     func update(_ state: PlaybackController.State) {
         playbackState = state
         symbolView.update(state)
@@ -260,23 +173,18 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .disabled:
             description = isLowPowerMode ? AppStrings.playbackLowPowerPaused : AppStrings.playbackStopped
             failure = nil
-            hasPlaybackFailure = false
         case .starting:
             description = AppStrings.playbackStarting
             failure = nil
-            hasPlaybackFailure = false
         case .enabled:
             description = nil
             failure = nil
-            hasPlaybackFailure = false
         case .failed(let message):
             description = AppStrings.playbackFailed
             failure = message
-            hasPlaybackFailure = true
         case .retrying(let message):
             description = AppStrings.playbackRetrying
             failure = message
-            hasPlaybackFailure = true
         }
         playbackStatusItem.title = description ?? ""
         playbackStatusItem.isHidden = description == nil
@@ -285,13 +193,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         statusItem.button?.toolTip = toolTip
         statusItem.button?.setAccessibilityLabel(toolTip)
         symbolView.updateToolTip(toolTip)
-        updateDiagnosticsVisibility()
-    }
-
-    private func updateDiagnosticsVisibility() {
-        let shouldShow = hasPlaybackFailure || hasUpdateFailure
-        copyDiagnosticsItem.isHidden = !shouldShow
-        if !shouldShow {
+        copyDiagnosticsItem.isHidden = failure == nil
+        if failure == nil {
             copyDiagnosticsItem.title = AppStrings.copyDiagnostics
         }
     }
