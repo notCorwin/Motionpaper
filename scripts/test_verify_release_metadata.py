@@ -42,7 +42,7 @@ class VerifyReleaseMetadataTests(unittest.TestCase):
     def test_actual_repository_passes_metadata_checks(self):
         repo_root = Path(__file__).resolve().parents[1]
         summary = metadata.verify_repository(repo_root)
-        self.assertEqual(summary["version"], "1.1.0")
+        self.assertEqual(summary["version"], "1.2.0")
         self.assertGreater(summary["localizationKeys"], 0)
 
     def test_expected_version_mismatch_is_rejected(self):

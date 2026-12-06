@@ -11,7 +11,7 @@ func diagnosticsReportIncludesStructuredSectionsMetricsAndEvents() {
     let eventAt = Date(timeIntervalSince1970: 1_700_000_060)
     let report = DiagnosticsReport(
         generatedAt: generatedAt,
-        appVersion: "1.1.0",
+        appVersion: "1.2.0",
         commit: commit,
         bundleIdentifier: "local.motionpaper.app",
         buildConfiguration: "release",
@@ -58,14 +58,14 @@ func diagnosticsReportIncludesStructuredSectionsMetricsAndEvents() {
         launchAtLoginStatus: .enabled,
         launchAtLoginError: nil,
         recentEvents: [
-            DiagnosticEvent(timestamp: eventAt, category: .app, message: "Launched Motionpaper 1.1.0"),
+            DiagnosticEvent(timestamp: eventAt, category: .app, message: "Launched Motionpaper 1.2.0"),
             DiagnosticEvent(timestamp: generatedAt, category: .playback, message: "State -> retrying"),
         ]
     )
 
     let text = report.formattedText
     #expect(text.contains("Motionpaper Diagnostics"))
-    #expect(text.contains("Version: 1.1.0"))
+    #expect(text.contains("Version: 1.2.0"))
     #expect(text.contains("Commit: \(commit)"))
     #expect(text.contains("Install Location: /Applications"))
     #expect(text.contains("App Uptime: 2m 5s"))
@@ -82,7 +82,7 @@ func diagnosticsReportIncludesStructuredSectionsMetricsAndEvents() {
     #expect(text.contains("[Health Checks]"))
     #expect(text.contains("[WARN] Playback Session:"))
     #expect(text.contains("[Recent Events (2)]"))
-    #expect(text.contains("[app] Launched Motionpaper 1.1.0"))
+    #expect(text.contains("[app] Launched Motionpaper 1.2.0"))
     #expect(text.contains("[playback] State -> retrying"))
     #expect(report.overallSeverity == .warning)
 }
@@ -100,7 +100,7 @@ func installLocationClassifierRedactsPersonalPaths() {
 @Test @MainActor
 func healthChecksDetectCommonMisconfigurationsAndErrors() {
     let report = DiagnosticsReport(
-        appVersion: "1.1.0",
+        appVersion: "1.2.0",
         commit: "abc",
         installLocation: .diskImage,
         macOSVersion: "Version 15.8.1",
@@ -138,7 +138,7 @@ func healthChecksDetectCommonMisconfigurationsAndErrors() {
 @Test @MainActor
 func healthChecksReportAllOKWhenEnvironmentIsHealthy() {
     let report = DiagnosticsReport(
-        appVersion: "1.1.0",
+        appVersion: "1.2.0",
         commit: "abc",
         installLocation: .applications,
         macOSVersion: "Version 15.8.1",
