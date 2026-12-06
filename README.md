@@ -13,16 +13,6 @@ https://github.com/user-attachments/assets/a7f37a3f-f820-462d-8bcb-70760ef02e4a
 - 支持简体中文与英文界面，跟随系统语言自动切换
 - 播放异常时，可从菜单栏一键复制诊断信息，方便反馈问题
 
-## 开始使用
-
-需要 macOS 15 或更高版本。macOS 26、27 尚未实机验证。
-
-1. 打开 [下载页面](https://github.com/notCorwin/Motionpaper/releases/latest)，在 Assets 里选 `.dmg`
-2. 打开安装包，把 Motionpaper 拖进「应用程序」。如果已安装旧版，先从菜单栏退出 Motionpaper，再用新版替换旧版
-3. 从「启动台」打开 Motionpaper，菜单栏出现 **M** 图标即成功。
-
-Motionpaper 没有主窗口，也不会出现在程序坞。
-
 ### 无法打开？
 
 当前安装包尚未经过 Apple 公证。如果提示无法验证开发者，可按照 [Apple 官方指引](https://support.apple.com/zh-cn/102445)，在「系统设置 → 隐私与安全性」中选择「仍要打开」。
