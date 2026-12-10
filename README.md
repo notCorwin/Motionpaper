@@ -12,19 +12,19 @@ https://github.com/user-attachments/assets/a7f37a3f-f820-462d-8bcb-70760ef02e4a
 
 ## 安装
 
-一键从源码编译并安装到 `/Applications`（最低支持 macOS 14，需要 Xcode Command Line Tools，如未安装可先运行 `xcode-select --install`）：
+一键安装到 `/Applications`（最低支持 macOS 14，自动下载预编译包并校验 SHA-256，无需安装 Xcode 或其他开发工具）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/notCorwin/Motionpaper/master/install.sh | bash
 ```
 
-或在本地仓库中直接运行：
+卸载：
 
 ```bash
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/notCorwin/Motionpaper/master/install.sh | bash -s -- --uninstall
 ```
 
-更多选项（指定版本、安装目录、不自动启动或卸载）可查看 `./install.sh --help`。
+更多选项（指定版本、安装目录、`--from-source` 本地编译等）可运行 `curl -fsSL https://raw.githubusercontent.com/notCorwin/Motionpaper/master/install.sh | bash -s -- --help`。
 
 ## 问题反馈
 
