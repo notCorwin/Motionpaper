@@ -10,6 +10,22 @@ https://github.com/user-attachments/assets/a7f37a3f-f820-462d-8bcb-70760ef02e4a
 - **低电量模式** 或 **系统休眠** 时，自动暂停延时墙纸播放
 - 内置诊断面板，可随时检查系统壁纸接口与服务状态，支持手动刷新播放以及一键复制/导出诊断报告
 
+## 安装
+
+一键从源码编译并安装到 `/Applications`（最低支持 macOS 14，需要 Xcode Command Line Tools，如未安装可先运行 `xcode-select --install`）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/notCorwin/Motionpaper/master/install.sh | bash
+```
+
+或在本地仓库中直接运行：
+
+```bash
+./install.sh
+```
+
+更多选项（指定版本、安装目录、不自动启动或卸载）可查看 `./install.sh --help`。
+
 ## 问题反馈
 
 如果遇到问题，可在菜单栏打开「诊断…」查看自检结果与排查建议，并一键复制或导出诊断报告，通过 [GitHub Issues](https://github.com/notCorwin/Motionpaper/issues) 反馈。

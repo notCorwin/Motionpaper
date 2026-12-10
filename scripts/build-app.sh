@@ -49,13 +49,35 @@ case "$motionpaper_repository" in
 esac
 
 motionpaper_repository_url="https://github.com/$motionpaper_repository"
+motionpaper_archs=${MOTIONPAPER_ARCHS:-"arm64 x86_64"}
+motionpaper_build_arm64=0
+motionpaper_build_x86_64=0
+for motionpaper_arch in $motionpaper_archs; do
+    case "$motionpaper_arch" in
+        arm64) motionpaper_build_arm64=1 ;;
+        x86_64) motionpaper_build_x86_64=1 ;;
+        *) echo "error: unsupported architecture in MOTIONPAPER_ARCHS: $motionpaper_arch" >&2; exit 1 ;;
+    esac
+done
+if [ "$motionpaper_build_arm64" -eq 0 ] && [ "$motionpaper_build_x86_64" -eq 0 ]; then
+    echo "error: MOTIONPAPER_ARCHS must specify at least one architecture (arm64 or x86_64)" >&2
+    exit 1
+fi
+
 motionpaper_x86_64_scratch="$motionpaper_root/.build/x86_64-scratch"
 mkdir -p .build/icon-tools
 
-swift build -c "$motionpaper_configuration" --arch arm64 &
-motionpaper_arm64_pid=$!
-swift build -c "$motionpaper_configuration" --arch x86_64 --scratch-path "$motionpaper_x86_64_scratch" &
-motionpaper_x86_64_pid=$!
+motionpaper_arm64_pid=
+if [ "$motionpaper_build_arm64" -eq 1 ]; then
+    swift build -c "$motionpaper_configuration" --arch arm64 &
+    motionpaper_arm64_pid=$!
+fi
+
+motionpaper_x86_64_pid=
+if [ "$motionpaper_build_x86_64" -eq 1 ]; then
+    swift build -c "$motionpaper_configuration" --arch x86_64 --scratch-path "$motionpaper_x86_64_scratch" &
+    motionpaper_x86_64_pid=$!
+fi
 
 motionpaper_icon_pid=
 if [ ! -f .build/icon-tools/GenerateIcon ] || [ Tools/GenerateIcon.swift -nt .build/icon-tools/GenerateIcon ]; then
@@ -64,19 +86,23 @@ if [ ! -f .build/icon-tools/GenerateIcon ] || [ Tools/GenerateIcon.swift -nt .bu
 fi
 
 motionpaper_build_status=0
-wait "$motionpaper_arm64_pid" || motionpaper_build_status=$?
-wait "$motionpaper_x86_64_pid" || motionpaper_build_status=$?
+if [ -n "$motionpaper_arm64_pid" ]; then
+    wait "$motionpaper_arm64_pid" || motionpaper_build_status=$?
+fi
+if [ -n "$motionpaper_x86_64_pid" ]; then
+    wait "$motionpaper_x86_64_pid" || motionpaper_build_status=$?
+fi
 if [ -n "$motionpaper_icon_pid" ]; then
     wait "$motionpaper_icon_pid" || motionpaper_build_status=$?
 fi
 [ "$motionpaper_build_status" -eq 0 ] || exit "$motionpaper_build_status"
 
 motionpaper_arm64_bin="$motionpaper_root/.build/arm64-apple-macosx/$motionpaper_configuration"
-if [ ! -x "$motionpaper_arm64_bin/Motionpaper" ]; then
+if [ "$motionpaper_build_arm64" -eq 1 ] && [ ! -x "$motionpaper_arm64_bin/Motionpaper" ]; then
     motionpaper_arm64_bin=$(swift build -c "$motionpaper_configuration" --arch arm64 --show-bin-path)
 fi
 motionpaper_x86_64_bin="$motionpaper_x86_64_scratch/x86_64-apple-macosx/$motionpaper_configuration"
-if [ ! -x "$motionpaper_x86_64_bin/Motionpaper" ]; then
+if [ "$motionpaper_build_x86_64" -eq 1 ] && [ ! -x "$motionpaper_x86_64_bin/Motionpaper" ]; then
     motionpaper_x86_64_bin=$(swift build -c "$motionpaper_configuration" --arch x86_64 --scratch-path "$motionpaper_x86_64_scratch" --show-bin-path)
 fi
 
@@ -84,7 +110,13 @@ motionpaper_app="$motionpaper_root/dist/Motionpaper.app"
 rm -rf "$motionpaper_app"
 mkdir -p "$motionpaper_app/Contents/MacOS" "$motionpaper_app/Contents/Resources"
 motionpaper_executable="$motionpaper_app/Contents/MacOS/Motionpaper"
-xcrun lipo -create "$motionpaper_arm64_bin/Motionpaper" "$motionpaper_x86_64_bin/Motionpaper" -output "$motionpaper_executable"
+if [ "$motionpaper_build_arm64" -eq 1 ] && [ "$motionpaper_build_x86_64" -eq 1 ]; then
+    xcrun lipo -create "$motionpaper_arm64_bin/Motionpaper" "$motionpaper_x86_64_bin/Motionpaper" -output "$motionpaper_executable"
+elif [ "$motionpaper_build_arm64" -eq 1 ]; then
+    cp "$motionpaper_arm64_bin/Motionpaper" "$motionpaper_executable"
+else
+    cp "$motionpaper_x86_64_bin/Motionpaper" "$motionpaper_executable"
+fi
 chmod 755 "$motionpaper_executable"
 cp Support/Info.plist "$motionpaper_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $motionpaper_version" "$motionpaper_app/Contents/Info.plist"
@@ -100,6 +132,7 @@ if [ ! -f .build/icon-tools/AppIcon.icns ] || [ ! -f .build/icon-tools/StatusIco
 fi
 cp .build/icon-tools/AppIcon.icns "$motionpaper_app/Contents/Resources/AppIcon.icns"
 cp .build/icon-tools/StatusIcon.png "$motionpaper_app/Contents/Resources/StatusIcon.png"
-/usr/bin/codesign --force --sign - --identifier local.motionpaper.app "$motionpaper_app"
-sh scripts/verify-app.sh "$motionpaper_app"
+motionpaper_sign_identity=${CODESIGN_IDENTITY:--}
+/usr/bin/codesign --force --sign "$motionpaper_sign_identity" --identifier local.motionpaper.app "$motionpaper_app"
+MOTIONPAPER_ARCHS="$motionpaper_archs" sh scripts/verify-app.sh "$motionpaper_app"
 echo "$motionpaper_app"
