@@ -42,19 +42,17 @@ final class DiagnosticsWindowController: NSWindowController {
         self.onReportIssue = onReportIssue
         self.onCheckAction = onCheckAction
 
-        let window = NSPanel(
+        let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 600, height: 620),
-            styleMask: [.titled, .closable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: true
         )
         window.title = AppStrings.diagnosticsWindowTitle
         window.minSize = NSSize(width: 520, height: 480)
         window.isReleasedWhenClosed = false
-        window.hidesOnDeactivate = false
-        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        window.center()
-
+        window.isRestorable = false
+        window.collectionBehavior = [.primary, .managed]
         super.init(window: window)
         setupUI(in: window)
     }

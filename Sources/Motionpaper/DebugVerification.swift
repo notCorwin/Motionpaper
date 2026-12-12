@@ -24,7 +24,32 @@ extension AppDelegate {
     }
 
     private var inBackground: Bool {
-        NSApp.activationPolicy() == .accessory && mainWindow == nil && diagnosticsWindow == nil
+        NSApp.activationPolicy() == .accessory && verificationActivationPolicy == .accessory
+            && mainWindow == nil && diagnosticsWindow == nil
+    }
+
+    private func verifyManagedWindow(_ window: NSWindow?) throws {
+        guard let window, window.isVisible, window.canBecomeKey, window.canBecomeMain,
+              window.styleMask.contains(.miniaturizable),
+              window.collectionBehavior.contains([.primary, .managed]) else {
+            throw NSError(domain: "MotionpaperVerification", code: 5,
+                          userInfo: [NSLocalizedDescriptionKey: "Expected a primary window managed by Stage Manager"])
+        }
+        try require(verificationActivationPolicy == .regular, "An open window must request a Dock icon")
+        try require(NSApp.activationPolicy() == .accessory, "The verification bundle must stay out of the Dock")
+    }
+
+    private func verifyCentered(_ window: NSWindow) throws {
+        guard let area = window.screen?.visibleFrame else { return }
+        let frame = window.frame
+        try require(abs(frame.midX - area.midX) <= 1 && abs(frame.midY - area.midY) <= 1,
+                    "Window did not open centered: \(frame) in \(area)")
+    }
+
+    private func waitForWindowUpdate() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
     }
 
     private func record(_ observations: [String: Any]) throws {
@@ -73,20 +98,20 @@ extension AppDelegate {
                 throw NSError(domain: "MotionpaperVerification", code: 2,
                               userInfo: [NSLocalizedDescriptionKey: "Manual launch did not open a main window"])
             }
-            try require(window.isVisible && window.canBecomeKey && NSApp.activationPolicy() == .accessory,
-                        "Main window must be usable without a Dock icon")
+            try verifyManagedWindow(window)
             let quit = NSApp.mainMenu?.items.first?.submenu?.item(withTitle: AppStrings.quitApp)
             try require(quit?.keyEquivalent == "q", "Missing Quit shortcut")
             try require(windowState.loginStatus == SMAppService.mainApp.status, "Incorrect login item status")
             _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: true)
-            try require(mainWindow === window && NSApp.activationPolicy() == .accessory,
-                        "Reopen replaced an existing window or registered a Dock icon")
+            try require(mainWindow === window, "Reopen replaced an existing window")
+            try verifyManagedWindow(mainWindow)
 
             for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
                 window.appearance = NSAppearance(named: appearance)
                 try await snapshot(view, name: "enabled-" + name)
             }
             window.appearance = nil
+            try verifyCentered(window)
             // Inactive SwiftUI windows do not publish an accessibility tree. Exercise
             // the same actions that the hosted view sends without activating the app.
             let state = hosting.rootView.state
@@ -105,24 +130,32 @@ extension AppDelegate {
             try await waitForPlayback()
 
             hosting.rootView.onAction(.openDiagnostics)
-            try require(diagnosticsWindow?.window?.isVisible == true && NSApp.activationPolicy() == .accessory,
-                        "Diagnostics must open without a Dock icon")
+            await waitForWindowUpdate()
+            try verifyManagedWindow(diagnosticsWindow?.window)
+            if let diagnostics = diagnosticsWindow?.window { try verifyCentered(diagnostics) }
             try require(makeDiagnosticsReport().checks.count == 6, "Missing diagnostic checks")
             window.performClose(nil)
-            try require(mainWindow == nil && diagnosticsWindow?.window?.isVisible == true
-                        && NSApp.activationPolicy() == .accessory, "Closing the main window hid diagnostics or created a Dock icon")
+            await waitForWindowUpdate()
+            try require(mainWindow == nil, "Main window did not close")
+            try verifyManagedWindow(diagnosticsWindow?.window)
             diagnosticsWindow?.close()
+            await waitForWindowUpdate()
             try require(inBackground && playback.state == .enabled, "Closing the last window interrupted playback")
             for _ in 0..<3 {
                 _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
-                try require(mainWindow?.isVisible == true && NSApp.activationPolicy() == .accessory,
-                            "Reopen failed or created a Dock icon")
+                try verifyManagedWindow(mainWindow)
                 try sendWindowAction(.runInBackground)
+                await waitForWindowUpdate()
                 try require(inBackground && playback.state == .enabled, "Background action interrupted playback")
             }
+            _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+            mainWindow?.performClose(nil)
+            _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+            await waitForWindowUpdate()
+            try verifyManagedWindow(mainWindow)
+            if let mainWindow { try verifyCentered(mainWindow) }
             observations["phase"] = "readyToQuit"
             observations["mainWindowVerified"] = true
-            _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
             try record(observations)
             try sendWindowAction(.quit)
             throw NSError(domain: "MotionpaperVerification", code: 3,

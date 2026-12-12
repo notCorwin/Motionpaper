@@ -22,6 +22,7 @@ extension AppDelegate {
 
         let window = submenu(AppStrings.windowMenu)
         window.addItem(withTitle: AppStrings.closeWindow, action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        window.addItem(withTitle: AppStrings.minimize, action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         NSApp.windowsMenu = window
         return menu
     }

@@ -21,6 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let windowState = MainWindowState()
     private(set) var mainWindow: NSWindow?
     private(set) var diagnosticsWindow: DiagnosticsWindowController?
+    #if DEBUG
+    private(set) var verificationActivationPolicy: NSApplication.ActivationPolicy = .accessory
+    #endif
     private let launchAtLogin = LaunchAtLoginController()
     let eventLog = DiagnosticEventLog()
     private let launchedAt = Date()
@@ -101,9 +104,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         diagnosticsWindow?.refreshIfVisible()
     }
 
+    private func updateActivationPolicy() {
+        // A minimized window or a window on another stage is still open.
+        let policy: NSApplication.ActivationPolicy = mainWindow == nil && diagnosticsWindow == nil ? .accessory : .regular
+        #if DEBUG
+        if CommandLine.arguments.contains("--verify-ui") {
+            // Record the requested policy without registering test bundles with the Dock.
+            verificationActivationPolicy = policy
+            return
+        }
+        #endif
+        if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
+    }
+
     private func present(_ window: NSWindow) {
-        // Keep the app an agent. Promoting it for each window can leave stale Dock tiles.
+        updateActivationPolicy()
         if NSApp.mainMenu == nil { NSApp.mainMenu = applicationMenu() }
+        if !window.isVisible && !window.isMiniaturized { centerOnOpening(window) }
         #if DEBUG
         if CommandLine.arguments.contains("--verify-ui") {
             // Exercise the real window without taking focus or flashing over other apps.
@@ -113,16 +130,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         #endif
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func centerOnOpening(_ window: NSWindow) {
+        let pointer = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? window.screen ?? NSScreen.main
+        guard let screen else { return }
+
+        @MainActor func center(_ window: NSWindow) {
+            window.contentView?.layoutSubtreeIfNeeded()
+            let area = screen.visibleFrame
+            window.setFrameOrigin(NSPoint(
+                x: (area.midX - window.frame.width / 2).rounded(),
+                y: (area.midY - window.frame.height / 2).rounded()
+            ))
+        }
+
+        center(window)
+        // Account for the final content and title bar sizes after the first layout.
+        DispatchQueue.main.async { [weak window] in
+            guard let window, window.isVisible, !window.inLiveResize else { return }
+            center(window)
+        }
     }
 
     private func showMainWindow() {
         refreshLoginStatus()
         if mainWindow == nil {
             let view = MainAppView(state: windowState) { [weak self] in self?.handleAction($0) }
-            let window = NSWindow(contentViewController: NSHostingController(rootView: view))
-            window.styleMask = [.titled, .closable]
+            let hosting = NSHostingController(rootView: view)
+            let window = NSWindow(contentViewController: hosting)
+            window.styleMask = [.titled, .closable, .miniaturizable]
             window.title = "Motionpaper"
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
@@ -130,9 +171,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
             window.isRestorable = false
-            window.collectionBehavior = [.managed, .moveToActiveSpace]
+            window.collectionBehavior = [.primary, .managed]
             window.delegate = self
-            window.center()
+            window.setContentSize(hosting.view.fittingSize)
             mainWindow = window
         }
         if let mainWindow { present(mainWindow) }
@@ -142,6 +183,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let window = notification.object as? NSWindow else { return }
         if window === mainWindow { mainWindow = nil }
         if window === diagnosticsWindow?.window { diagnosticsWindow = nil }
+        guard mainWindow == nil && diagnosticsWindow == nil else { return }
+        // Let AppKit finish closing the window and recheck in case it was reopened.
+        DispatchQueue.main.async { [weak self] in self?.updateActivationPolicy() }
     }
 
     @objc func runInBackground() {

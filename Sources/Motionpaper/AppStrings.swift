@@ -454,6 +454,10 @@ enum AppStrings {
         string("menu.closeWindow", zhHans: "关闭窗口", en: "Close Window")
     }
 
+    static var minimize: String {
+        string("menu.minimize", zhHans: "最小化", en: "Minimize")
+    }
+
     static var quitApp: String {
         string("app.quit", zhHans: "退出 Motionpaper", en: "Quit Motionpaper")
     }
