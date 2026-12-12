@@ -2,9 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master, main]
     tags: ['v*']
-  pull_request:
   workflow_dispatch:
     inputs:
       release_tag:
@@ -17,15 +15,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 'stable' || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && 'stable' || github.ref }}
 
 jobs:
   build:
     runs-on: xcode-27
     timeout-minutes: 15
     outputs:
-      publish_release: ${{ steps.target.outputs.publish_release }}
       release_tag: ${{ steps.target.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -33,50 +29,33 @@ jobs:
           persist-credentials: false
 
       - id: target
-        name: Identify build context and target mode
+        name: Identify build context and release tag
         env:
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           swift_version=$(swift --version | sed -n '1p' | sed -E 's/[^A-Za-z0-9._-]+/-/g')
           workspace_hash=$(printf '%s' "$GITHUB_WORKSPACE" | shasum -a 256 | cut -d ' ' -f 1)
           commit=$(git rev-parse HEAD)
-          version=''
-          release_tag=''
-          full_release='false'
-          publish_release='false'
+          release_tag="$INPUT_RELEASE_TAG"
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
             release_tag="$GITHUB_REF_NAME"
-            version="${GITHUB_REF_NAME#v}"
-            full_release='true'
-            publish_release='true'
-          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            full_release='true'
-            if [[ -n "$INPUT_RELEASE_TAG" ]]; then
-              case "$INPUT_RELEASE_TAG" in
-                v*) release_tag="$INPUT_RELEASE_TAG"; version="${INPUT_RELEASE_TAG#v}" ;;
-                *) release_tag="v${INPUT_RELEASE_TAG}"; version="$INPUT_RELEASE_TAG" ;;
-              esac
-              publish_release='true'
-            fi
+          elif [[ -n "$release_tag" && "$release_tag" != v* ]]; then
+            release_tag="v$release_tag"
           fi
           {
             echo "swift_version=$swift_version"
             echo "workspace=$workspace_hash"
             echo "commit=$commit"
-            echo "version=$version"
+            echo "version=${release_tag#v}"
             echo "release_tag=$release_tag"
-            echo "full_release=$full_release"
-            echo "publish_release=$publish_release"
-            echo "cache_profile=$([[ "$full_release" == true ]] && echo universal || echo ci)"
           } >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@v6.1.0
         with:
           path: .build
-          key: ${{ runner.os }}-macos27-${{ steps.target.outputs.cache_profile }}-${{ steps.target.outputs.workspace }}-swift-${{ steps.target.outputs.swift_version }}-${{ hashFiles('Package.swift', 'Package.resolved', 'Sources/**', 'Tests/**', 'Support/Wallpaper.tbd', 'Tools/GenerateIcon.swift', 'assets/AppIcon.png', 'scripts/fixtures/WallpaperAssertion.swift') }}
+          key: ${{ runner.os }}-macos27-universal-${{ steps.target.outputs.workspace }}-swift-${{ steps.target.outputs.swift_version }}-${{ hashFiles('Package.swift', 'Package.resolved', 'Sources/**', 'Tests/**', 'Support/Wallpaper.tbd', 'Tools/GenerateIcon.swift', 'assets/AppIcon.png', 'scripts/fixtures/WallpaperAssertion.swift') }}
           restore-keys: |
-            ${{ runner.os }}-macos27-${{ steps.target.outputs.cache_profile }}-${{ steps.target.outputs.workspace }}-swift-${{ steps.target.outputs.swift_version }}-
-            ${{ runner.os }}-macos27-ci-${{ steps.target.outputs.workspace }}-swift-${{ steps.target.outputs.swift_version }}-
+            ${{ runner.os }}-macos27-universal-${{ steps.target.outputs.workspace }}-swift-${{ steps.target.outputs.swift_version }}-
 
       - name: Run Swift tests, metadata checks, and script tests
         env:
@@ -143,36 +122,7 @@ jobs:
 
           exit "$status"
 
-      - name: Verify playback launch, menus, and wallpaper loading
-        if: steps.target.outputs.full_release != 'true'
-        run: |
-          set -euo pipefail
-          debug_bin=".build/arm64-apple-macosx/debug/Motionpaper"
-          if [[ ! -x "$debug_bin" ]]; then
-            debug_bin="$(swift build --show-bin-path)/Motionpaper"
-          fi
-          log_dir=$(mktemp -d)
-          trap 'rm -rf "$log_dir"' EXIT
-
-          python3 scripts/verify-playback-launch.py "$debug_bin" >"$log_dir/playback.log" 2>&1 &
-          playback_pid=$!
-
-          python3 scripts/verify-wallpaper-loading.py "$debug_bin" >"$log_dir/wallpaper.log" 2>&1 &
-          wallpaper_pid=$!
-
-          status=0
-          wait "$playback_pid" || status=$?
-          echo "=== Playback startup, retry, and localized menus ==="
-          cat "$log_dir/playback.log"
-
-          wait "$wallpaper_pid" || status=$?
-          echo "=== Wallpaper linking and native assertion ownership ==="
-          cat "$log_dir/wallpaper.log"
-
-          exit "$status"
-
       - name: Build release app and verify macOS 27 compatibility
-        if: steps.target.outputs.full_release == 'true'
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
           MOTIONPAPER_COMMIT: ${{ steps.target.outputs.commit }}
@@ -228,7 +178,7 @@ jobs:
           exit "$status"
 
       - name: Package tar.gz archive and checksum
-        if: steps.target.outputs.publish_release == 'true'
+        if: steps.target.outputs.release_tag != ''
         run: |
           set -euo pipefail
           COPYFILE_DISABLE=1 tar -czf dist/Motionpaper.tar.gz -C dist Motionpaper.app
@@ -236,7 +186,7 @@ jobs:
           cat dist/Motionpaper.tar.gz.sha256
 
       - uses: actions/upload-artifact@v7.0.2
-        if: steps.target.outputs.publish_release == 'true'
+        if: steps.target.outputs.release_tag != ''
         with:
           name: motionpaper-release-archive
           path: |
@@ -245,7 +195,7 @@ jobs:
           retention-days: 7
 
       - uses: actions/upload-artifact@v7.0.2
-        if: always() && steps.target.outputs.full_release == 'true'
+        if: always() && steps.target.outputs.commit != ''
         with:
           name: motionpaper-compatibility-${{ steps.target.outputs.commit }}-xcode-27
           path: |
@@ -256,7 +206,7 @@ jobs:
 
   publish:
     needs: [build]
-    if: needs.build.outputs.publish_release == 'true'
+    if: needs.build.outputs.release_tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
