@@ -3,6 +3,7 @@ import AppKit
 import Foundation
 import PlaybackCore
 import ServiceManagement
+import SwiftUI
 
 extension AppDelegate {
     private var verificationOutput: URL {
@@ -67,59 +68,63 @@ extension AppDelegate {
             try await waitForPlayback()
             try require(playback.state == .enabled && windowState.status.title == AppStrings.playbackEnabled,
                         "Native playback did not become enabled")
-            guard let window = mainWindow, let view = window.contentView else {
+            guard let window = mainWindow, let view = window.contentView,
+                  let hosting = window.contentViewController as? NSHostingController<MainAppView> else {
                 throw NSError(domain: "MotionpaperVerification", code: 2,
                               userInfo: [NSLocalizedDescriptionKey: "Manual launch did not open a main window"])
             }
-            try require(window.isVisible && NSApp.activationPolicy() == .regular, "Main window is not in the foreground")
+            try require(window.isVisible && window.canBecomeKey && NSApp.activationPolicy() == .accessory,
+                        "Main window must be usable without a Dock icon")
             let quit = NSApp.mainMenu?.items.first?.submenu?.item(withTitle: AppStrings.quitApp)
             try require(quit?.keyEquivalent == "q", "Missing Quit shortcut")
             try require(windowState.loginStatus == SMAppService.mainApp.status, "Incorrect login item status")
             _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: true)
-            try require(mainWindow === window, "Reopen replaced an existing window")
+            try require(mainWindow === window && NSApp.activationPolicy() == .accessory,
+                        "Reopen replaced an existing window or registered a Dock icon")
 
             for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
                 window.appearance = NSAppearance(named: appearance)
                 try await snapshot(view, name: "enabled-" + name)
             }
             window.appearance = nil
-            let controls = [AppStrings.wallpaperSettings, AppStrings.launchAtLogin, AppStrings.openDiagnostics,
-                            "GitHub", AppStrings.quitApp, AppStrings.runInBackground]
-            for label in controls {
-                try require(control(label) != nil, "Missing main window control: \(label)")
-            }
-            observations["controls"] = controls
+            // Inactive SwiftUI windows do not publish an accessibility tree. Exercise
+            // the same actions that the hosted view sends without activating the app.
+            let state = hosting.rootView.state
+            observations["backgroundAction"] = AppStrings.runInBackground
             windowState.playback = .failed(String(repeating: "Wallpaper service did not respond. ", count: 6))
             windowState.loginStatus = .requiresApproval
             try await snapshot(view, name: "failed")
-            for label in [AppStrings.diagnosticsOpenLoginItemsSettings, AppStrings.retryPlayback, AppStrings.copyDiagnostics] {
-                try require(control(label) != nil, "Missing recovery action: \(label)")
-            }
+            try require(state.status.title == AppStrings.playbackFailed && state.launchAtLogin,
+                        "Incorrect playback failure or pending login approval state")
             windowState.loginStatus = SMAppService.mainApp.status
             playbackPolicy.updateLowPowerMode(true)
             try await snapshot(view, name: "low-power")
             try require(windowState.status.title == AppStrings.playbackLowPowerPaused, "Low Power Mode did not pause playback")
-            try require(control(AppStrings.diagnosticsOpenBatterySettings) != nil && control(AppStrings.retryPlayback) == nil,
-                        "Incorrect Low Power Mode actions")
+            try require(state.isLowPowerMode && !playbackPolicy.manualRefresh(), "Unexpected retry during Low Power Mode")
             playbackPolicy.updateLowPowerMode(false)
             try await waitForPlayback()
 
-            try await press(AppStrings.openDiagnostics)
-            try require(diagnosticsWindow?.window?.isVisible == true, "Could not open diagnostics")
+            hosting.rootView.onAction(.openDiagnostics)
+            try require(diagnosticsWindow?.window?.isVisible == true && NSApp.activationPolicy() == .accessory,
+                        "Diagnostics must open without a Dock icon")
             try require(makeDiagnosticsReport().checks.count == 6, "Missing diagnostic checks")
             window.performClose(nil)
-            try require(NSApp.activationPolicy() == .regular && mainWindow == nil, "Closing the main window hid diagnostics")
+            try require(mainWindow == nil && diagnosticsWindow?.window?.isVisible == true
+                        && NSApp.activationPolicy() == .accessory, "Closing the main window hid diagnostics or created a Dock icon")
             diagnosticsWindow?.close()
             try require(inBackground && playback.state == .enabled, "Closing the last window interrupted playback")
-            _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
-            try require(mainWindow?.isVisible == true && NSApp.activationPolicy() == .regular, "Reopen failed")
-            try await press(AppStrings.runInBackground)
-            try require(inBackground && playback.state == .enabled, "Background action interrupted playback")
+            for _ in 0..<3 {
+                _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+                try require(mainWindow?.isVisible == true && NSApp.activationPolicy() == .accessory,
+                            "Reopen failed or created a Dock icon")
+                try sendWindowAction(.runInBackground)
+                try require(inBackground && playback.state == .enabled, "Background action interrupted playback")
+            }
             observations["phase"] = "readyToQuit"
             observations["mainWindowVerified"] = true
             _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
             try record(observations)
-            try await press(AppStrings.quitApp)
+            try sendWindowAction(.quit)
             throw NSError(domain: "MotionpaperVerification", code: 3,
                           userInfo: [NSLocalizedDescriptionKey: "Quit did not terminate the application"])
         } catch {
@@ -129,14 +134,12 @@ extension AppDelegate {
         NSApp.terminate(nil)
     }
 
-    private func control(_ label: String) -> AnyObject? {
-        let children = mainWindow?.contentView?.accessibilityChildren() ?? []
-        return children.first { ($0 as AnyObject).accessibilityLabel?() == label } as AnyObject?
-    }
-
-    private func press(_ label: String) async throws {
-        try require(control(label)?.accessibilityPerformPress?() == true, "Unable to press \(label)")
-        try await Task.sleep(for: .milliseconds(100))
+    private func sendWindowAction(_ action: MainAppView.Action) throws {
+        guard let hosting = mainWindow?.contentViewController as? NSHostingController<MainAppView> else {
+            throw NSError(domain: "MotionpaperVerification", code: 4,
+                          userInfo: [NSLocalizedDescriptionKey: "Missing main window content"])
+        }
+        hosting.rootView.onAction(action)
     }
 
     private func snapshot(_ view: NSView, name: String) async throws {

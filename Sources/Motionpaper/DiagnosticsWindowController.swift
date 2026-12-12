@@ -64,12 +64,6 @@ final class DiagnosticsWindowController: NSWindowController {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func show() {
-        refresh()
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
-    }
-
     func refreshIfVisible() {
         guard window?.isVisible == true else { return }
         refresh()

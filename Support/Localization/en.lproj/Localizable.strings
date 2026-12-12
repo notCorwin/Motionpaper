@@ -99,6 +99,5 @@
 "menu.selectAll" = "Select All";
 "menu.window" = "Window";
 "menu.closeWindow" = "Close Window";
-"menu.minimize" = "Minimize";
 
 "app.quit" = "Quit Motionpaper";

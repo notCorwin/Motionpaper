@@ -101,19 +101,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         diagnosticsWindow?.refreshIfVisible()
     }
 
-    private func enterForeground() {
-        guard NSApp.activationPolicy() != .regular else { return }
-        NSApp.setActivationPolicy(.regular)
+    private func present(_ window: NSWindow) {
+        // Keep the app an agent. Promoting it for each window can leave stale Dock tiles.
         if NSApp.mainMenu == nil { NSApp.mainMenu = applicationMenu() }
+        #if DEBUG
+        if CommandLine.arguments.contains("--verify-ui") {
+            // Exercise the real window without taking focus or flashing over other apps.
+            window.ignoresMouseEvents = true
+            window.alphaValue = 0
+            window.orderBack(nil)
+            return
+        }
+        #endif
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func showMainWindow() {
         refreshLoginStatus()
-        enterForeground()
         if mainWindow == nil {
             let view = MainAppView(state: windowState) { [weak self] in self?.handleAction($0) }
             let window = NSWindow(contentViewController: NSHostingController(rootView: view))
-            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.styleMask = [.titled, .closable]
             window.title = "Motionpaper"
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
@@ -126,17 +135,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.center()
             mainWindow = window
         }
-        mainWindow?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if let mainWindow { present(mainWindow) }
     }
 
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         if window === mainWindow { mainWindow = nil }
         if window === diagnosticsWindow?.window { diagnosticsWindow = nil }
-        if mainWindow == nil && diagnosticsWindow == nil {
-            NSApp.setActivationPolicy(.accessory)
-        }
     }
 
     @objc func runInBackground() {
@@ -147,6 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func handleAction(_ action: MainAppView.Action) {
         switch action {
         case .runInBackground: runInBackground()
+        case .quit: NSApp.terminate(nil)
         case .openDiagnostics: openDiagnostics()
         case .copyDiagnostics: copyDiagnosticsReport(makeDiagnosticsReport())
         case .openRepository: openRepository()
@@ -276,7 +282,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func openDiagnostics() {
-        enterForeground()
         let controller = diagnosticsWindow ?? DiagnosticsWindowController(
             reportProvider: { [weak self] in
                 guard let self else {
@@ -299,8 +304,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             onCheckAction: { [weak self] action in self?.performDiagnosticAction(action) }
         )
         diagnosticsWindow = controller
-        controller.window?.delegate = self
-        controller.show()
+        guard let window = controller.window else { return }
+        window.delegate = self
+        controller.refresh()
+        present(window)
     }
 
     private func retryPlayback() {

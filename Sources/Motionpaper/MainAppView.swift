@@ -29,7 +29,7 @@ final class MainWindowState {
 struct MainAppView: View {
     enum Action {
         case setLaunchAtLogin(Bool)
-        case openDiagnostics, copyDiagnostics, openRepository, runInBackground
+        case openDiagnostics, copyDiagnostics, openRepository, runInBackground, quit
         case check(DiagnosticCheck.Action)
     }
 
@@ -75,7 +75,7 @@ struct MainAppView: View {
             .padding(.bottom, 16)
             Divider()
             HStack {
-                Button(AppStrings.quitApp) { NSApp.terminate(nil) }
+                Button(AppStrings.quitApp) { onAction(.quit) }
                 Spacer()
                 Button(AppStrings.runInBackground) { onAction(.runInBackground) }
                     .buttonStyle(.borderedProminent)

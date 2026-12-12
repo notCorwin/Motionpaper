@@ -184,7 +184,7 @@ def verify_window(root, binary, fixture_directory, language):
     report = json.loads((output / "verification.json").read_text())
     background_action = "转入后台运行" if language == "zh-Hans" else "Run in Background"
     if (report.get("phase") != "terminated" or report.get("shutdownState") != "disabled"
-            or not report.get("mainWindowVerified") or background_action not in report.get("controls", [])):
+            or not report.get("mainWindowVerified") or report.get("backgroundAction") != background_action):
         raise RuntimeError(f"Unexpected {language} window report: {report}")
 
 
