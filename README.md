@@ -2,19 +2,13 @@
 
 Motionpaper 让 macOS 在解锁后，也能播放动态墙纸。
 
-https://github.com/user-attachments/assets/a7f37a3f-f820-462d-8bcb-70760ef02e4a
-
 ## 安装
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/notCorwin/Motionpaper/master/install.sh | bash
 ```
 
-从源码构建安装：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/notCorwin/Motionpaper/master/install.sh | SOURCE=1 bash
-```
+https://github.com/user-attachments/assets/a7f37a3f-f820-462d-8bcb-70760ef02e4a
 
 ## 问题反馈
 
