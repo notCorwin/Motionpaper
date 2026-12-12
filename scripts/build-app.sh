@@ -124,14 +124,13 @@ cp Support/Info.plist "$motionpaper_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :MotionpaperCommit $motionpaper_commit" "$motionpaper_app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :MotionpaperRepositoryURL $motionpaper_repository_url" "$motionpaper_app/Contents/Info.plist"
 cp -R Support/Localization/en.lproj Support/Localization/zh-Hans.lproj "$motionpaper_app/Contents/Resources/"
-if [ ! -f .build/icon-tools/AppIcon.icns ] || [ ! -f .build/icon-tools/StatusIcon.png ] || \
+if [ ! -f .build/icon-tools/AppIcon.icns ] || \
    [ .build/icon-tools/GenerateIcon -nt .build/icon-tools/AppIcon.icns ] || \
    [ assets/AppIcon.png -nt .build/icon-tools/AppIcon.icns ]; then
     .build/icon-tools/GenerateIcon assets/AppIcon.png .build/icon-tools
     /usr/bin/iconutil -c icns .build/icon-tools/AppIcon.iconset -o .build/icon-tools/AppIcon.icns
 fi
 cp .build/icon-tools/AppIcon.icns "$motionpaper_app/Contents/Resources/AppIcon.icns"
-cp .build/icon-tools/StatusIcon.png "$motionpaper_app/Contents/Resources/StatusIcon.png"
 motionpaper_sign_identity=${CODESIGN_IDENTITY:--}
 /usr/bin/codesign --force --sign "$motionpaper_sign_identity" --identifier local.motionpaper.app "$motionpaper_app"
 MOTIONPAPER_ARCHS="$motionpaper_archs" sh scripts/verify-app.sh "$motionpaper_app"

@@ -144,7 +144,7 @@ jobs:
           sh scripts/build-app.sh release || status=$?
 
           wait "$playback_pid" || status=$?
-          echo "=== Playback startup, retry, and localized menus ==="
+          echo "=== Playback startup, retry, and localized app windows ==="
           cat "$log_dir/playback.log"
           [[ "$status" -eq 0 ]] || exit "$status"
 

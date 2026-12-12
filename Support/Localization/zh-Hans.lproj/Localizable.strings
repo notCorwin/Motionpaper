@@ -1,11 +1,18 @@
 /* Motionpaper — Simplified Chinese */
 
-"app.version" = "Motionpaper %@";
+"app.summary" = "解锁后，让动态墙纸继续播放。";
+"app.background" = "转入后台运行";
+"app.backgroundHint" = "关闭窗口后，Motionpaper 会在后台运行。可从「应用程序」或聚焦搜索重新打开。";
+"app.wallpaper" = "动态墙纸";
+"app.wallpaperHint" = "选择并下载 macOS 航拍或视频墙纸。";
+"app.wallpaperSettings" = "墙纸设置…";
+"app.support" = "诊断与支持";
+"playback.status.enabled" = "播放中";
 "app.version.commitTooltip" = "当前提交：%@";
 
 "playback.timeout" = "开始播放超时。";
 "playback.status.stopped" = "播放已停止";
-"playback.status.lowPowerPaused" = "低电量模式已暂停";
+"playback.status.lowPowerPaused" = "已暂停";
 "playback.status.starting" = "正在准备播放…";
 "playback.status.failed" = "无法播放";
 "playback.status.retrying" = "正在恢复播放…";
@@ -15,7 +22,6 @@
 "wallpaper.error.missingSymbols" = "当前系统的壁纸播放接口不兼容（%@），缺少：%@。";
 
 "diagnostics.copy" = "复制诊断信息";
-"diagnostics.copied" = "已复制诊断信息";
 "diagnostics.open" = "诊断…";
 "diagnostics.window.title" = "Motionpaper 诊断";
 "diagnostics.overall.ok" = "一切正常";
@@ -76,19 +82,23 @@
 "diagnostics.check.environment.ok" = "已连接 %d 台显示器，未开启「减弱动态效果」";
 "diagnostics.check.environment.noDisplays" = "未检测到活动显示器";
 "diagnostics.check.environment.reduceMotion" = "已连接 %d 台显示器，已开启「减弱动态效果」";
-"diagnostics.check.environment.reduceMotionRecommendation" = "开启「减弱动态效果」时，菜单栏图标将保持静态显示，macOS 也可能减弱部分系统动效。";
+"diagnostics.check.environment.reduceMotionRecommendation" = "开启「减弱动态效果」时，macOS 可能会减少部分动态效果。";
 "diagnostics.export.title" = "导出 Motionpaper 诊断报告";
 "diagnostics.export.failedTitle" = "导出诊断报告失败";
 
 "repository.open" = "打开 GitHub 仓库";
-"repository.openFailedRetry" = "无法打开仓库，重试";
+"repository.openFailed" = "无法打开 GitHub";
 "repository.error" = "请检查默认浏览器，或使用 GitHub Release 提供的应用。";
 
-"login.status.enabled" = "随开机自动启动：是";
-"login.status.disabled" = "随开机自动启动：否";
-"login.status.requiresApproval" = "随开机自动启动：等待允许";
-"login.status.failedRetry" = "随开机自动启动：更改失败，重试";
-"login.approval.openSettings" = "在系统设置中允许开机启动";
-"login.approval.tooltip" = "请在系统设置的「通用 → 登录项与扩展」中允许 Motionpaper；再次点击可取消。";
+"login.title" = "登录时自动启动";
+"login.hint" = "登录 macOS 后在后台运行，不打开窗口。";
+"login.approval.tooltip" = "请在「系统设置 → 通用 → 登录项」中允许 Motionpaper。";
+
+"menu.edit" = "编辑";
+"menu.copy" = "拷贝";
+"menu.selectAll" = "全选";
+"menu.window" = "窗口";
+"menu.closeWindow" = "关闭窗口";
+"menu.minimize" = "最小化";
 
 "app.quit" = "退出 Motionpaper";

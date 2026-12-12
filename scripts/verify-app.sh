@@ -3,13 +3,17 @@ set -eu
 
 motionpaper_app=${1:-dist/Motionpaper.app}
 motionpaper_executable="$motionpaper_app/Contents/MacOS/Motionpaper"
+motionpaper_info="$motionpaper_app/Contents/Info.plist"
 
-[ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$motionpaper_app/Contents/Info.plist")" = "14.0" ] || {
+[ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$motionpaper_info")" = "14.0" ] || {
     echo "error: the app bundle must support macOS 14.0" >&2
     exit 1
 }
+[ "$(/usr/bin/plutil -extract LSUIElement raw -expect bool "$motionpaper_info")" = "true" ] || {
+    echo "error: the app bundle must enable LSUIElement for background operation" >&2
+    exit 1
+}
 
-motionpaper_info="$motionpaper_app/Contents/Info.plist"
 motionpaper_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$motionpaper_info")
 motionpaper_bundle_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$motionpaper_info")
 motionpaper_commit=$(/usr/libexec/PlistBuddy -c 'Print :MotionpaperCommit' "$motionpaper_info")

@@ -4,10 +4,11 @@ import Dispatch
 import OSLog
 import PlaybackCore
 import ServiceManagement
+import SwiftUI
 import WallpaperCore
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let playback: PlaybackController = {
         #if DEBUG
         if CommandLine.arguments.contains("--preview-warning") {
@@ -17,16 +18,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return PlaybackController { try await NativeWallpaperSession.acquire() }
     }()
     lazy var playbackPolicy = PlaybackPolicyController(playback: playback)
-    let statusItem = StatusItemController()
+    let windowState = MainWindowState()
+    private(set) var mainWindow: NSWindow?
+    private(set) var diagnosticsWindow: DiagnosticsWindowController?
+    private let launchAtLogin = LaunchAtLoginController()
     let eventLog = DiagnosticEventLog()
     private let launchedAt = Date()
     private let logger = Logger(subsystem: "local.motionpaper.app", category: "playback")
     private var powerObserver: (any NSObjectProtocol)?
     private var screenObserver: (any NSObjectProtocol)?
     private var workspaceObservers: [any NSObjectProtocol] = []
-    private var diagnosticsWindow: DiagnosticsWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let presentation = LaunchPresentation(
+            arguments: CommandLine.arguments,
+            event: NSAppleEventManager.shared().currentAppleEvent
+        )
         let interface = NativeWallpaperSession.interfaceStatus()
         let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "unknown"
         eventLog.record(
@@ -34,30 +41,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "Launched Motionpaper \(version) (interface compatible: \(interface.isCompatible ? "Yes" : "No"))"
         )
 
-        statusItem.onOpenRepository = { [weak self] in self?.openRepository() }
-        statusItem.onOpenDiagnostics = { [weak self] in self?.openDiagnostics() }
-        statusItem.onCopyDiagnostics = { [weak self] in self?.copyDiagnostics() }
-        statusItem.onRetryPlayback = { [weak self] in self?.retryPlayback() }
-        statusItem.onLaunchAtLoginChanged = { [weak self] status, failure in
-            guard let self else { return }
-            let statusName = DiagnosticLaunchAtLoginStatus(status).rawValue
-            if let failure {
-                self.eventLog.record(.login, "Launch at Login failed (\(statusName)): \(failure)")
-            } else {
-                self.eventLog.record(.login, "Launch at Login updated -> \(statusName)")
-            }
-            self.diagnosticsWindow?.refreshIfVisible()
-        }
         playbackPolicy.onLowPowerModeChange = { [weak self] enabled in
             guard let self else { return }
-            self.statusItem.updateLowPowerMode(enabled)
+            self.windowState.isLowPowerMode = enabled
             self.eventLog.record(.power, "Low Power Mode -> \(enabled ? "On" : "Off")")
             self.logger.info("Low Power Mode: \(enabled, privacy: .public)")
             self.diagnosticsWindow?.refreshIfVisible()
         }
         playback.onStateChange = { [weak self] state in
             guard let self else { return }
-            self.statusItem.update(state)
+            self.windowState.playback = state
             let detail: String = switch state {
             case .enabled:
                 if let ms = self.playback.diagnosticsSnapshot.lastAcquisitionDurationMs {
@@ -74,22 +67,115 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         #if DEBUG
-        if CommandLine.arguments.contains("--preview-warning")
+        let isPreview = CommandLine.arguments.contains("--preview-warning")
             || CommandLine.arguments.contains("--verify-playback-launch")
-            || CommandLine.arguments.contains("--verify-ui") {
-            playbackPolicy.start(isLowPowerMode: false)
-            if CommandLine.arguments.contains("--verify-playback-launch") {
-                Task { await verifyPlaybackLaunch() }
-            } else if CommandLine.arguments.contains("--verify-ui") {
-                Task { await verifyUI() }
-            }
-            return
+            || CommandLine.arguments.contains("--verify-ui")
+        #else
+        let isPreview = false
+        #endif
+        if !isPreview { installSystemObservers() }
+        playbackPolicy.start(isLowPowerMode: !isPreview && ProcessInfo.processInfo.isLowPowerModeEnabled)
+        switch presentation {
+        case .mainWindow: showMainWindow()
+        case .diagnostics: openDiagnostics()
+        case .background: break
+        }
+        #if DEBUG
+        if CommandLine.arguments.contains("--verify-playback-launch") {
+            Task { await verifyPlaybackLaunch() }
+        } else if CommandLine.arguments.contains("--verify-ui") {
+            Task { await verifyUI() }
         }
         #endif
-        installSystemObservers()
-        playbackPolicy.start(isLowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled)
-        if CommandLine.arguments.contains("--open-diagnostics") {
-            openDiagnostics()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMainWindow()
+        return false
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if mainWindow != nil { refreshLoginStatus() }
+        diagnosticsWindow?.refreshIfVisible()
+    }
+
+    private func enterForeground() {
+        guard NSApp.activationPolicy() != .regular else { return }
+        NSApp.setActivationPolicy(.regular)
+        if NSApp.mainMenu == nil { NSApp.mainMenu = applicationMenu() }
+    }
+
+    private func showMainWindow() {
+        refreshLoginStatus()
+        enterForeground()
+        if mainWindow == nil {
+            let view = MainAppView(state: windowState) { [weak self] in self?.handleAction($0) }
+            let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.title = "Motionpaper"
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
+            window.isMovableByWindowBackground = true
+            window.isReleasedWhenClosed = false
+            window.isRestorable = false
+            window.collectionBehavior = [.managed, .moveToActiveSpace]
+            window.delegate = self
+            window.center()
+            mainWindow = window
+        }
+        mainWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        if window === mainWindow { mainWindow = nil }
+        if window === diagnosticsWindow?.window { diagnosticsWindow = nil }
+        if mainWindow == nil && diagnosticsWindow == nil {
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
+    @objc func runInBackground() {
+        diagnosticsWindow?.close()
+        mainWindow?.close()
+    }
+
+    private func handleAction(_ action: MainAppView.Action) {
+        switch action {
+        case .runInBackground: runInBackground()
+        case .openDiagnostics: openDiagnostics()
+        case .copyDiagnostics: copyDiagnosticsReport(makeDiagnosticsReport())
+        case .openRepository: openRepository()
+        case .check(let action): performDiagnosticAction(action)
+        case .setLaunchAtLogin(let enabled): setLaunchAtLogin(enabled)
+        }
+    }
+
+    private func refreshLoginStatus() {
+        windowState.loginStatus = launchAtLogin.status
+        windowState.loginFailure = launchAtLogin.failureMessage
+    }
+
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        guard !windowState.isChangingLogin else { return }
+        windowState.isChangingLogin = true
+        Task {
+            defer { windowState.isChangingLogin = false }
+            refreshLoginStatus()
+            guard windowState.launchAtLogin != enabled else { return }
+            try? await launchAtLogin.toggle()
+            refreshLoginStatus()
+            let status = DiagnosticLaunchAtLoginStatus(windowState.loginStatus).rawValue
+            if let failure = windowState.loginFailure {
+                eventLog.record(.login, "Launch at Login failed (\(status)): \(failure)")
+            } else {
+                eventLog.record(.login, "Launch at Login updated -> \(status)")
+            }
+            diagnosticsWindow?.refreshIfVisible()
         }
     }
 
@@ -169,22 +255,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             appLaunchedAt: launchedAt,
             playback: playback.diagnosticsSnapshot,
             policy: playbackPolicy.diagnosticsSnapshot,
-            launchAtLoginStatus: statusItem.launchAtLoginStatus,
-            launchAtLoginError: statusItem.launchAtLoginFailureMessage,
+            launchAtLoginStatus: launchAtLogin.status,
+            launchAtLoginError: launchAtLogin.failureMessage,
             recentEvents: eventLog.events
         )
     }
 
-    private func openRepository() {
+    private func openRepository(reportIssue: Bool = false) {
         if let address = Bundle.main.object(forInfoDictionaryKey: "MotionpaperRepositoryURL") as? String,
-           let url = URL(string: address), NSWorkspace.shared.open(url) {
-            statusItem.updateRepositoryError(nil)
+           let url = URL(string: address),
+           NSWorkspace.shared.open(reportIssue ? url.appending(path: "issues/new") : url) {
             return
         }
-        statusItem.updateRepositoryError(AppStrings.repositoryError)
+        guard let window = NSApp.keyWindow else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = AppStrings.repositoryFailed
+        alert.informativeText = AppStrings.repositoryError
+        alert.beginSheetModal(for: window)
     }
 
     private func openDiagnostics() {
+        enterForeground()
         let controller = diagnosticsWindow ?? DiagnosticsWindowController(
             reportProvider: { [weak self] in
                 guard let self else {
@@ -200,10 +292,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onExportReport: { [weak self] _, _ in
                 self?.eventLog.record(.diagnostics, "Exported diagnostics report")
             },
-            onReportIssue: { [weak self] report in self?.reportIssue(with: report) },
+            onReportIssue: { [weak self] report in
+                self?.copyDiagnosticsReport(report)
+                self?.openRepository(reportIssue: true)
+            },
             onCheckAction: { [weak self] action in self?.performDiagnosticAction(action) }
         )
         diagnosticsWindow = controller
+        controller.window?.delegate = self
         controller.show()
     }
 
@@ -213,30 +309,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         diagnosticsWindow?.refreshIfVisible()
     }
 
-    private func copyDiagnostics() {
-        let report = makeDiagnosticsReport()
-        copyDiagnosticsReport(report)
-    }
-
     private func copyDiagnosticsReport(_ report: DiagnosticsReport) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(report.formattedText, forType: .string)
         eventLog.record(.diagnostics, "Copied diagnostics report to clipboard")
-    }
-
-    private func reportIssue(with report: DiagnosticsReport) {
-        copyDiagnosticsReport(report)
-        guard let address = Bundle.main.object(forInfoDictionaryKey: "MotionpaperRepositoryURL") as? String else {
-            statusItem.updateRepositoryError(AppStrings.repositoryError)
-            return
-        }
-        let trimmed = address.hasSuffix("/") ? String(address.dropLast()) : address
-        let issueURL = URL(string: "\(trimmed)/issues/new") ?? URL(string: address)
-        if let issueURL, NSWorkspace.shared.open(issueURL) {
-            statusItem.updateRepositoryError(nil)
-        } else {
-            statusItem.updateRepositoryError(AppStrings.repositoryError)
-        }
     }
 
     private func performDiagnosticAction(_ action: DiagnosticCheck.Action) {
@@ -262,7 +338,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        diagnosticsWindow?.close()
         removeSystemObservers()
         playbackPolicy.stop()
         #if DEBUG

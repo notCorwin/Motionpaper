@@ -10,6 +10,12 @@ curl -fsSL https://raw.githubusercontent.com/notCorwin/Motionpaper/master/instal
 
 https://github.com/user-attachments/assets/a7f37a3f-f820-462d-8bcb-70760ef02e4a
 
+## 使用
+
+打开 Motionpaper，在「墙纸设置」中选择并下载 macOS 航拍或视频墙纸。关闭窗口或点击「转入后台运行」后，墙纸会继续播放，菜单栏和程序坞都不显示图标。
+
+从「应用程序」或聚焦搜索重新打开 Motionpaper，即可查看播放状态、更改登录启动设置或退出。开启「登录时自动启动」后，登录 macOS 时会静默启动。
+
 ## 问题反馈
 
-如果遇到问题，可在菜单栏打开「诊断…」查看自检结果与排查建议，并一键复制或导出诊断报告，通过 [GitHub Issues](https://github.com/notCorwin/Motionpaper/issues) 反馈。
+在 Motionpaper 窗口中点击「诊断…」查看自检结果与排查建议。可复制或导出诊断报告，通过 [GitHub Issues](https://github.com/notCorwin/Motionpaper/issues) 反馈。

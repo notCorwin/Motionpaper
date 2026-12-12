@@ -1,11 +1,18 @@
 /* Motionpaper — English */
 
-"app.version" = "Motionpaper %@";
+"app.summary" = "Keep your wallpaper playing after you unlock your Mac.";
+"app.background" = "Run in Background";
+"app.backgroundHint" = "Motionpaper keeps running when you close this window. Reopen it from Applications or Spotlight.";
+"app.wallpaper" = "Dynamic Wallpaper";
+"app.wallpaperHint" = "Choose and download a macOS aerial or video wallpaper.";
+"app.wallpaperSettings" = "Wallpaper Settings…";
+"app.support" = "Diagnostics & Support";
+"playback.status.enabled" = "Playing";
 "app.version.commitTooltip" = "Current commit: %@";
 
 "playback.timeout" = "Timed out starting wallpaper playback.";
 "playback.status.stopped" = "Playback Stopped";
-"playback.status.lowPowerPaused" = "Paused for Low Power Mode";
+"playback.status.lowPowerPaused" = "Paused";
 "playback.status.starting" = "Starting Playback…";
 "playback.status.failed" = "Unable to Play";
 "playback.status.retrying" = "Recovering Playback…";
@@ -15,7 +22,6 @@
 "wallpaper.error.missingSymbols" = "Wallpaper playback interface is incompatible with this macOS version (%@); missing: %@.";
 
 "diagnostics.copy" = "Copy Diagnostics";
-"diagnostics.copied" = "Diagnostics Copied";
 "diagnostics.open" = "Diagnostics…";
 "diagnostics.window.title" = "Motionpaper Diagnostics";
 "diagnostics.overall.ok" = "Everything Looks Good";
@@ -76,19 +82,23 @@
 "diagnostics.check.environment.ok" = "%d display(s) active, Reduce Motion is off";
 "diagnostics.check.environment.noDisplays" = "No active displays detected";
 "diagnostics.check.environment.reduceMotion" = "%d display(s) active, Reduce Motion is enabled";
-"diagnostics.check.environment.reduceMotionRecommendation" = "With Reduce Motion enabled, the menu bar icon stays static and macOS may reduce motion effects.";
+"diagnostics.check.environment.reduceMotionRecommendation" = "Reduce Motion can limit animation effects in macOS.";
 "diagnostics.export.title" = "Export Motionpaper Diagnostics Report";
 "diagnostics.export.failedTitle" = "Unable to Export Diagnostics Report";
 
 "repository.open" = "Open GitHub Repository";
-"repository.openFailedRetry" = "Unable to Open Repository — Retry";
+"repository.openFailed" = "Unable to Open GitHub";
 "repository.error" = "Check your default browser or download Motionpaper from GitHub Releases.";
 
-"login.status.enabled" = "Launch at Login: On";
-"login.status.disabled" = "Launch at Login: Off";
-"login.status.requiresApproval" = "Launch at Login: Needs Approval";
-"login.status.failedRetry" = "Launch at Login: Failed — Retry";
-"login.approval.openSettings" = "Allow Launch at Login in System Settings";
-"login.approval.tooltip" = "Allow Motionpaper in System Settings → General → Login Items & Extensions; click again to cancel.";
+"login.title" = "Launch at Login";
+"login.hint" = "Start in the background without opening a window.";
+"login.approval.tooltip" = "Allow Motionpaper in System Settings → General → Login Items.";
+
+"menu.edit" = "Edit";
+"menu.copy" = "Copy";
+"menu.selectAll" = "Select All";
+"menu.window" = "Window";
+"menu.closeWindow" = "Close Window";
+"menu.minimize" = "Minimize";
 
 "app.quit" = "Quit Motionpaper";

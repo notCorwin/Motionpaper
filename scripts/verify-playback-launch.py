@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify playback startup, automatic retries, and localized menu actions."""
+"""Verify playback startup, automatic retries, and localized app windows."""
 
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -82,7 +82,7 @@ def make_application(root, binary, scenario):
     resources = contents / "Resources"
     resources.mkdir()
     repo_root = Path(__file__).resolve().parents[1]
-    shutil.copy2(repo_root / "assets/AppIcon.png", resources / "StatusIcon.png")
+    shutil.copy2(repo_root / "assets/AppIcon.png", resources / "AppIcon.png")
     for locale in ("en.lproj", "zh-Hans.lproj"):
         shutil.copytree(repo_root / "Support/Localization" / locale, resources / locale)
     with (contents / "Info.plist").open("wb") as stream:
@@ -93,6 +93,7 @@ def make_application(root, binary, scenario):
                 "CFBundleIdentifier": f"local.motionpaper.playback-test.{uuid.uuid4().hex}",
                 "CFBundleExecutable": "Motionpaper",
                 "CFBundleName": "Motionpaper",
+                "CFBundleIconFile": "AppIcon.png",
                 "CFBundlePackageType": "APPL",
                 "LSUIElement": True,
                 "CFBundleShortVersionString": "1.0.0",
@@ -122,7 +123,7 @@ def launch_case(root, binary, fixture_directory, scenario, should_fail, retry=Fa
         environment["MOTIONPAPER_ASSERTION_ACQUIRE_FAIL_ONCE"] = "1"
 
     process_started_monotonic = time.clock_gettime(time.CLOCK_MONOTONIC)
-    arguments = [str(executable), "--verify-playback-launch"]
+    arguments = [str(executable), "--background", "--verify-playback-launch"]
     if retry:
         arguments.append("--verify-playback-retry")
     process = subprocess.Popen(arguments, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -168,9 +169,9 @@ def launch_case(root, binary, fixture_directory, scenario, should_fail, retry=Fa
     return report
 
 
-def verify_menu(root, binary, fixture_directory, language):
-    executable = make_application(root, binary, f"menu-{language}")
-    output = root / f"menu-{language}"
+def verify_window(root, binary, fixture_directory, language):
+    executable = make_application(root, binary, f"window-{language}")
+    output = root / f"window-{language}"
     environment = dict(os.environ, DYLD_FRAMEWORK_PATH=str(fixture_directory),
                        MOTIONPAPER_VERIFICATION_DIRECTORY=str(output))
     environment.pop("MOTIONPAPER_ASSERTION_ACQUIRE_FAIL", None)
@@ -179,11 +180,12 @@ def verify_menu(root, binary, fixture_directory, language):
     run_result = subprocess.run([str(executable), "-AppleLanguages", f"({language})", "--verify-ui"],
                                 env=environment, capture_output=True, text=True, timeout=20)
     if run_result.returncode != 0:
-        raise RuntimeError(f"{language} menu verification failed: {run_result.stderr}")
+        raise RuntimeError(f"{language} window verification failed: {run_result.stderr}")
     report = json.loads((output / "verification.json").read_text())
-    if (report.get("phase") != "terminated" or report.get("hasCheckedMenuItem")
-            or not report.get("applicationMenuVerified")):
-        raise RuntimeError(f"Unexpected {language} menu report: {report}")
+    background_action = "转入后台运行" if language == "zh-Hans" else "Run in Background"
+    if (report.get("phase") != "terminated" or report.get("shutdownState") != "disabled"
+            or not report.get("mainWindowVerified") or background_action not in report.get("controls", [])):
+        raise RuntimeError(f"Unexpected {language} window report: {report}")
 
 
 def main():
@@ -203,17 +205,17 @@ def main():
             retry_future = executor.submit(
                 launch_case, root, binary, fixture_directory, "retry", False, True
             )
-            menu_futures = [
-                executor.submit(verify_menu, root, binary, fixture_directory, language)
+            window_futures = [
+                executor.submit(verify_window, root, binary, fixture_directory, language)
                 for language in ("zh-Hans", "en")
             ]
             success = success_future.result()
             failure = failure_future.result()
             retry_future.result()
-            for future in menu_futures:
+            for future in window_futures:
                 future.result()
     print("Verified delayed acquisition, failure, automatic retry and shutdown of playback.")
-    print("Verified English and Simplified Chinese menus.")
+    print("Verified English and Simplified Chinese windows.")
     print(f"Reports: success={success['phase']}/{success['state']}, failure={failure['phase']}/{failure['state']}")
 
 

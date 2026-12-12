@@ -9,8 +9,36 @@ enum AppStrings {
         return prefersChinese ? zhHans : en
     }
 
-    static func version(_ version: String) -> String {
-        String(format: string("app.version", zhHans: "Motionpaper %@", en: "Motionpaper %@"), version)
+    static var appSummary: String {
+        string("app.summary", zhHans: "解锁后，让动态墙纸继续播放。", en: "Keep your wallpaper playing after you unlock your Mac.")
+    }
+
+    static var runInBackground: String {
+        string("app.background", zhHans: "转入后台运行", en: "Run in Background")
+    }
+
+    static var backgroundHint: String {
+        string("app.backgroundHint", zhHans: "关闭窗口后，Motionpaper 会在后台运行。可从「应用程序」或聚焦搜索重新打开。", en: "Motionpaper keeps running when you close this window. Reopen it from Applications or Spotlight.")
+    }
+
+    static var wallpaper: String {
+        string("app.wallpaper", zhHans: "动态墙纸", en: "Dynamic Wallpaper")
+    }
+
+    static var wallpaperHint: String {
+        string("app.wallpaperHint", zhHans: "选择并下载 macOS 航拍或视频墙纸。", en: "Choose and download a macOS aerial or video wallpaper.")
+    }
+
+    static var wallpaperSettings: String {
+        string("app.wallpaperSettings", zhHans: "墙纸设置…", en: "Wallpaper Settings…")
+    }
+
+    static var support: String {
+        string("app.support", zhHans: "诊断与支持", en: "Diagnostics & Support")
+    }
+
+    static var playbackEnabled: String {
+        string("playback.status.enabled", zhHans: "播放中", en: "Playing")
     }
 
     static func commitTooltip(_ shortCommit: String) -> String {
@@ -22,7 +50,7 @@ enum AppStrings {
     }
 
     static var playbackLowPowerPaused: String {
-        string("playback.status.lowPowerPaused", zhHans: "低电量模式已暂停", en: "Paused for Low Power Mode")
+        string("playback.status.lowPowerPaused", zhHans: "已暂停", en: "Paused")
     }
 
     static var playbackStarting: String {
@@ -39,10 +67,6 @@ enum AppStrings {
 
     static var copyDiagnostics: String {
         string("diagnostics.copy", zhHans: "复制诊断信息", en: "Copy Diagnostics")
-    }
-
-    static var diagnosticsCopied: String {
-        string("diagnostics.copied", zhHans: "已复制诊断信息", en: "Diagnostics Copied")
     }
 
     static var openDiagnostics: String {
@@ -374,11 +398,7 @@ enum AppStrings {
     }
 
     static var diagnosticsCheckEnvironmentReduceMotionRecommendation: String {
-        string(
-            "diagnostics.check.environment.reduceMotionRecommendation",
-            zhHans: "开启「减弱动态效果」时，菜单栏图标将保持静态显示，macOS 也可能减弱部分系统动效。",
-            en: "With Reduce Motion enabled, the menu bar icon stays static and macOS may reduce motion effects."
-        )
+        string("diagnostics.check.environment.reduceMotionRecommendation", zhHans: "开启「减弱动态效果」时，macOS 可能会减少部分动态效果。", en: "Reduce Motion can limit animation effects in macOS.")
     }
 
     static var diagnosticsExportPanelTitle: String {
@@ -393,8 +413,8 @@ enum AppStrings {
         string("repository.open", zhHans: "打开 GitHub 仓库", en: "Open GitHub Repository")
     }
 
-    static var openRepositoryFailedRetry: String {
-        string("repository.openFailedRetry", zhHans: "无法打开仓库，重试", en: "Unable to Open Repository — Retry")
+    static var repositoryFailed: String {
+        string("repository.openFailed", zhHans: "无法打开 GitHub", en: "Unable to Open GitHub")
     }
 
     static var repositoryError: String {
@@ -402,30 +422,40 @@ enum AppStrings {
                en: "Check your default browser or download Motionpaper from GitHub Releases.")
     }
 
-    static var launchAtLoginEnabled: String {
-        string("login.status.enabled", zhHans: "随开机自动启动：是", en: "Launch at Login: On")
+    static var launchAtLogin: String {
+        string("login.title", zhHans: "登录时自动启动", en: "Launch at Login")
     }
 
-    static var launchAtLoginDisabled: String {
-        string("login.status.disabled", zhHans: "随开机自动启动：否", en: "Launch at Login: Off")
-    }
-
-    static var launchAtLoginRequiresApproval: String {
-        string("login.status.requiresApproval", zhHans: "随开机自动启动：等待允许", en: "Launch at Login: Needs Approval")
-    }
-
-    static var launchAtLoginFailedRetry: String {
-        string("login.status.failedRetry", zhHans: "随开机自动启动：更改失败，重试", en: "Launch at Login: Failed — Retry")
-    }
-
-    static var loginApprovalOpenSettings: String {
-        string("login.approval.openSettings", zhHans: "在系统设置中允许开机启动", en: "Allow Launch at Login in System Settings")
+    static var loginHint: String {
+        string("login.hint", zhHans: "登录 macOS 后在后台运行，不打开窗口。", en: "Start in the background without opening a window.")
     }
 
     static var loginApprovalTooltip: String {
-        string("login.approval.tooltip",
-               zhHans: "请在系统设置的「通用 → 登录项与扩展」中允许 Motionpaper；再次点击可取消。",
-               en: "Allow Motionpaper in System Settings → General → Login Items & Extensions; click again to cancel.")
+        string("login.approval.tooltip", zhHans: "请在「系统设置 → 通用 → 登录项」中允许 Motionpaper。", en: "Allow Motionpaper in System Settings → General → Login Items.")
+    }
+
+    static var editMenu: String {
+        string("menu.edit", zhHans: "编辑", en: "Edit")
+    }
+
+    static var copy: String {
+        string("menu.copy", zhHans: "拷贝", en: "Copy")
+    }
+
+    static var selectAll: String {
+        string("menu.selectAll", zhHans: "全选", en: "Select All")
+    }
+
+    static var windowMenu: String {
+        string("menu.window", zhHans: "窗口", en: "Window")
+    }
+
+    static var closeWindow: String {
+        string("menu.closeWindow", zhHans: "关闭窗口", en: "Close Window")
+    }
+
+    static var minimize: String {
+        string("menu.minimize", zhHans: "最小化", en: "Minimize")
     }
 
     static var quitApp: String {

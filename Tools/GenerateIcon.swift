@@ -26,8 +26,8 @@ else { throw CocoaError(.fileReadCorruptFile) }
 let artwork = NSImage(cgImage: cropped, size: NSSize(width: cropped.width, height: cropped.height))
 
 @MainActor
-func render(width: Int, height: Int, inset: CGFloat, template: Bool = false) throws -> Data {
-    guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+func render(pixels: Int) throws -> Data {
+    guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
                                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
                                       isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
           let context = NSGraphicsContext(bitmapImageRep: bitmap) else { throw CocoaError(.fileWriteUnknown) }
@@ -35,17 +35,14 @@ func render(width: Int, height: Int, inset: CGFloat, template: Bool = false) thr
     defer { NSGraphicsContext.restoreGraphicsState() }
     NSGraphicsContext.current = context
     context.imageInterpolation = .high
-    let bounds = NSRect(x: 0, y: 0, width: width, height: height)
+    let bounds = NSRect(x: 0, y: 0, width: pixels, height: pixels)
+    let inset = CGFloat(pixels) * 0.06
     let available = bounds.insetBy(dx: inset, dy: inset)
     let scale = min(available.width / artwork.size.width, available.height / artwork.size.height)
     let size = NSSize(width: artwork.size.width * scale, height: artwork.size.height * scale)
     let rect = NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
                       width: size.width, height: size.height)
     artwork.draw(in: rect)
-    if template {
-        NSColor.black.setFill()
-        bounds.fill(using: .sourceIn)
-    }
     guard let data = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
     return data
 }
@@ -56,12 +53,7 @@ for size in [16, 32, 128, 256, 512] {
     for scale in [1, 2] {
         let pixels = size * scale
         let suffix = scale == 2 ? "@2x" : ""
-        try render(width: pixels, height: pixels, inset: CGFloat(pixels) * 0.06)
+        try render(pixels: pixels)
             .write(to: iconset.appendingPathComponent("icon_\(size)x\(size)\(suffix).png"))
     }
 }
-// The menu bar uses the same silhouette as an appearance-aware template image.
-let statusWidth = 80
-let statusHeight = Int(ceil(CGFloat(statusWidth) * artwork.size.height / artwork.size.width))
-try render(width: statusWidth, height: statusHeight, inset: 1, template: true)
-    .write(to: output.appendingPathComponent("StatusIcon.png"))
